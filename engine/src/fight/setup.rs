@@ -1058,6 +1058,28 @@ impl FightParams {
     /// explosive detonates at: a round stopped by a wall goes off ON the wall,
     /// not somewhere past it.
     pub fn wall_stop(&self, extra_m: f64) -> Option<crate::rules::space::Vec2> {
+        self.wall_stop_m(extra_m).map(|(_, at)| at)
+    }
+
+    /// …AND WHETHER THAT WALL IS BEFORE THE PLACE THE SHOT IS POINTED AT. A
+    /// barrier past the aim point is behind the shot's business: the round has
+    /// already done what it was asked.
+    pub fn wall_blocks_target(&self, extra_m: f64) -> bool {
+        let Some((d, _)) = self.wall_stop_m(extra_m) else {
+            return false;
+        };
+        let aim = self.aim_point();
+        let muzzle = crate::rules::space::muzzle(self.player_at, aim);
+        let reach = crate::rules::math::Portable::hypot_portable(
+            aim.x - muzzle.x,
+            aim.y - muzzle.y,
+        );
+        d + 1e-9 < reach
+    }
+
+    /// The wall's entry as a distance along the aim ray, and its point on the
+    /// floor. `None` when the round reaches everything it is pointed at.
+    fn wall_stop_m(&self, extra_m: f64) -> Option<(f64, crate::rules::space::Vec2)> {
         if self.walls.is_empty() {
             return None;
         }
@@ -1075,9 +1097,9 @@ impl FightParams {
             self.projectile_width_m,
         );
         match (walk.stopped_at_wall, walk.wall_at_m) {
-            (Some(_), Some(d)) => Some(crate::rules::space::Vec2::new(
-                muzzle.x + dx / len * d,
-                muzzle.y + dy / len * d,
+            (Some(_), Some(d)) => Some((
+                d,
+                crate::rules::space::Vec2::new(muzzle.x + dx / len * d, muzzle.y + dy / len * d),
             )),
             _ => None,
         }

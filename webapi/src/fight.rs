@@ -782,14 +782,10 @@ pub(crate) fn parse_fight(v: &Value) -> Result<Fight, Value> {
     }
     // THE FLOOR'S WALLS — geometry the shot meets and cannot damage.
     let walls = walls_from(v)?;
-    // …AND THE SCENE HAS NO FLOOR TO PUT THEM ON. Refused rather than
-    // silently ignored: a fight that dropped its walls because a preset was
-    // still attached would answer a question nobody asked.
-    if !walls.is_empty() && v.get("scene_3d").is_some() {
-        return Err(err_json(
-            "walls are drawn on the floor map; a scene_3d fight has no floor to put them on",
-        ));
-    }
+    // …AND A SCENE KEEPS ITS OWN AIM MODEL. A wall blocks what the floor-map
+    // ray would reach; the shot that gets past it is still the scene's, which
+    // is what stops adding a wall from silently moving the fight to another
+    // geometry.
     // ---- the ARENA: both actors, and how long they are at it. Assembled
     // once and handed whole to whichever constructor runs, so the two forms
     // of a cycle cannot end up fighting two different fights.
