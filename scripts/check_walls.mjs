@@ -48,8 +48,11 @@ const r = await evaluate(`(async () => {
   const ev = (c) => (t, p) => c.dispatchEvent(new PointerEvent(t,
     { clientX: p[0], clientY: p[1], bubbles: true, cancelable: true, pointerId: 1, button: 0 }));
 
-  // ROOM BETWEEN THEM, so a wall fits.
+  // ROOM BETWEEN THEM, so a wall fits. The scene is told these positions are
+  // the fight's own, which is what a drag does — otherwise the preset places
+  // the pair at its standard distance instead of the ones on the floor.
   sim.player_at = [0, 0]; sim.target_at = [0, 10]; sim.aim_at = null;
+  sim.scene_3d = { preset: "source_standard", placement: { kind: "supplied" } };
   markScenarioDirty(); renderSim(); await sleep(500);
 
   // 1. THE WALL TOOL DRAWS ONE.
@@ -130,7 +133,7 @@ check("…and it is ink on the floor, where it was drawn", r.wallInk === true, J
 check("the floor beside it is still the floor", r.floorInk === false, String(r.floorInk));
 check("selecting it says what a shot crosses", /wall/i.test(r.inspHead) && /thickness/i.test(r.inspText), JSON.stringify({ head: r.inspHead, text: r.inspText }));
 check("the request carries the wall", r.sentWalls === 1, String(r.sentWalls));
-check("a walled fight leaves the 3D scene out", r.sentScene === 'absent', r.sentScene);
+check("a walled fight keeps the scene it is fought in", r.sentScene === 'present', r.sentScene);
 check("the server accepts the walled fight", r.walledError === null, String(r.walledError));
 check("it stops a shot with no punch through", r.walledDps === 0, JSON.stringify({ walled: r.walledDps, open: r.openDps }));
 check("…and the same fight without the wall does not", r.openDps > 0, String(r.openDps));

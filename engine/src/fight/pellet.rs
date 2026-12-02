@@ -1007,9 +1007,16 @@ pub(super) fn settle_pellet(
     // `struck` is the engagement's own answer to what the line reaches: it is
     // built from the wall-aware walk, so the body behind a wall that stopped
     // the round is not in it. Nothing here re-derives the geometry.
-    let blocked_by_wall = m3d_sweep.is_none() && !struck.contains(&0);
+    let blocked_by_wall = if m3d_sweep.is_some() {
+        // A SCENE HAS ITS OWN AIM MODEL, so the wall is asked only whether it
+        // is in front of the place the shot is pointed at; the hit that gets
+        // past it is still the scene's.
+        params.wall_blocks_target(pierce_live_m)
+    } else {
+        !struck.contains(&0)
+    };
     let pellet_lands = if let Some(m) = m3d_sweep {
-        !m.hits.is_empty()
+        !m.hits.is_empty() && !blocked_by_wall
     } else {
         !blocked_by_wall
             && (spatial.is_some() || contact || (aim_offset <= crate::rules::space::BODY_RADIUS_M && in_range && !round_aim.lock_miss))

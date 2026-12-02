@@ -2816,6 +2816,33 @@ mod wall_tests {
         );
     }
 
+    /// A SCENE FIGHT KEEPS ITS SCENE. The wall is asked whether it is in front
+    /// of the aim point; what gets past it is still the scene's shot, so a wall
+    /// that is NOT in the way cannot move the number.
+    #[test]
+    fn a_scene_fight_keeps_its_scene_and_still_stops_at_a_wall() {
+        let scene = |walls: Value| {
+            simulate_json(&json!({
+                "weapon": "lex_prime", "mods": [],
+                "enemy": "crewman", "level": 60, "steel_path": false,
+                "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+                "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+                "scene_3d": { "preset": "source_standard", "placement": { "kind": "supplied" } },
+                "walls": walls,
+            }))
+        };
+        let open = scene(json!([]));
+        assert!(open.get("error").is_none(), "{open}");
+        assert!(dps(&open) > 0.0, "{open}");
+        let between = scene(json!([{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }]));
+        assert_eq!(dps(&between), 0.0, "{between}");
+        let behind = scene(json!([{ "a": [-3.0, 15.0], "b": [3.0, 15.0], "thickness_m": 0.5 }]));
+        assert_eq!(
+            dps(&behind), dps(&open),
+            "a wall behind the aim point must leave the scene's fight alone: {behind}"
+        );
+    }
+
     /// …AND THE BODY BEHIND A WALL IT CAN PAY FOR IS REACHED. A Shred's metre
     /// is more than this wall, so the fight is the open one's.
     #[test]
