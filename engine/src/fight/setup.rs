@@ -1053,6 +1053,36 @@ impl FightParams {
         if walk.struck.first() == Some(&0) { walk.struck } else { vec![0] }
     }
 
+    /// WHERE THE SHOT MEETS THE WALL IT CANNOT GET THROUGH, on the floor —
+    /// `None` when no wall is in the way. This is the impact point an
+    /// explosive detonates at: a round stopped by a wall goes off ON the wall,
+    /// not somewhere past it.
+    pub fn wall_stop(&self, extra_m: f64) -> Option<crate::rules::space::Vec2> {
+        if self.walls.is_empty() {
+            return None;
+        }
+        let aim = self.aim_point();
+        let muzzle = crate::rules::space::muzzle(self.player_at, aim);
+        let bodies = self.body_positions();
+        let (dx, dy) = (aim.x - muzzle.x, aim.y - muzzle.y);
+        let len = crate::rules::math::Portable::hypot_portable(dx, dy).max(1e-12);
+        let walk = crate::rules::space::traverse_with_walls(
+            muzzle,
+            crate::rules::space::Vec2::new(dx, dy),
+            &bodies,
+            &self.walls,
+            self.pierce_with(extra_m),
+            self.projectile_width_m,
+        );
+        match (walk.stopped_at_wall, walk.wall_at_m) {
+            (Some(_), Some(d)) => Some(crate::rules::space::Vec2::new(
+                muzzle.x + dx / len * d,
+                muzzle.y + dy / len * d,
+            )),
+            _ => None,
+        }
+    }
+
     /// WHO A MELEE SWING REACHES, nearest first, the aimed body always first.
     ///
     /// A swing has a REACH and an ARC: a body inside both takes the hit, with

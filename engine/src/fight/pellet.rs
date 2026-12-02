@@ -1053,6 +1053,16 @@ pub(super) fn settle_pellet(
             }
         }
     };
+    // A ROUND STOPPED BY A WALL GOES OFF ON IT. The miss geometry above is the
+    // ray's closest point to the target, which for a blocked shot is the body
+    // behind the wall — the one place the blast must not be centred.
+    let det = if blocked_by_wall {
+        params
+            .wall_stop(pierce_live_m)
+            .map_or(det, |at| crate::rules::space::Detonation { at, height_m: 0.0 })
+    } else {
+        det
+    };
     if pellet_lands {
         *landed_this_shot = true;
     }
@@ -1273,7 +1283,9 @@ pub(super) fn settle_pellet(
         .filter(|b| active.orb.is_none() && b.explode_on_expiry && !b.explode_on_impact && b.max_life_seconds > 0.0)
         .and_then(|b| active.projectile_speed_mps.map(|v| v * f64::from(b.max_life_seconds)));
     let det = match (expiry_only_fuse_m, spatial) {
-        (Some(fuse_m), None) if !pellet_lands => {
+        // A BLOCKED ROUND IS NOT IN FLIGHT PAST THE WALL: its fuse point is
+        // the wall's face, not a spot along the aim line behind it.
+        (Some(fuse_m), None) if !pellet_lands && !blocked_by_wall => {
             let aim = params.aim_point();
             let muz = crate::rules::space::muzzle(params.player_at, aim);
             crate::rules::space::Detonation {
