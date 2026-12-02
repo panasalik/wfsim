@@ -2929,6 +2929,15 @@ body:has(.dtup:not([hidden])) .rtoasts{bottom:130px}
   border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
 .arc-opt:disabled{opacity:.4; cursor:default}
 .arc-opt:focus-visible{outline:2px solid var(--accent); outline-offset:1px}
+/* THE WALL BRUSH'S THICKNESS SITS IN THE SAME CHIP as its name, so the switch
+   row stays one line: a wrapped second row took the room the brush card reads
+   in, and a number box beside four one-line switches was the reason. */
+.arc-opts label.arc-opt{display:inline-flex; flex-direction:row; align-items:center; gap:5px;
+  cursor:text; white-space:nowrap}
+.arc-opts label.arc-opt input{width:3.2em; padding:1px 3px; border:0; border-radius:3px;
+  background:color-mix(in srgb,var(--text) 8%,transparent); color:var(--text);
+  font:inherit; font-variant-numeric:tabular-nums; text-align:right}
+.arc-opts label.arc-opt input:focus-visible{outline:1px solid var(--accent)}
 
 /* ---- RIGHT: the noun --------------------------------------------------- */
 .arc-insp{position:absolute; right:8px; top:8px; width:min(34%,238px);
