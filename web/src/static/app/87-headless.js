@@ -452,6 +452,12 @@ function headlessDefaultScenario(meta, contact, metric) {
     // two bodies can be, which is what point blank means once they have a size.
     player_at: [...(d.player_at || [0, 0])],
     target_at: [...(d.target_at || [0, contact])],
+    // THE FLOOR'S WALLS: the fight's own geometry, never the unit's.
+    walls: (Array.isArray(d.walls) ? d.walls : []).map((w) => ({
+      a: [Number((w.a || [])[0]) || 0, Number((w.a || [])[1]) || 0],
+      b: [Number((w.b || [])[0]) || 0, Number((w.b || [])[1]) || 0],
+      thickness_m: Number(w.thickness_m) > 0 ? Number(w.thickness_m) : 0.5,
+    })),
     // THE REST OF THE FORMATION — every body that is not the one being aimed
     // at. Each is wholly its own: a place, and optionally
     // its own unit and level. What it omits it takes from the target above, so
@@ -646,7 +652,7 @@ function headlessScenarioOnto(meta, st, contact, metric) {
   const sim = { ...headlessDefaultScenario(meta, contact, metric), ...st, buffs: JSON.parse(JSON.stringify(st.buffs || {})),
     abilities: JSON.parse(JSON.stringify(Array.isArray(st.abilities) ? st.abilities : [])),
     apl: JSON.parse(JSON.stringify(Array.isArray(st.apl) ? st.apl : [])) };
-  if (!sim.scene_3d) {
+  if (!sim.scene_3d && !(Array.isArray(sim.walls) && sim.walls.length)) {
     const p = sim.player_at || [0, 0], t = sim.target_at || [0, contact];
     const moved = Array.isArray(st.target_at) && Math.hypot(t[0] - p[0], t[1] - p[1]) > contact + 1e-6;
     sim.scene_3d = moved ? { preset: "source_standard", placement: { kind: "supplied" } }

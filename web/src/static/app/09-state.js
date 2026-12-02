@@ -140,6 +140,10 @@ let sim = { enemy: "thrax_centurion", level: 9999, steel_path: true, eximus: nul
   // rulers pin. Dragged on the arena scene; see `mountArena`.
   player_at: [0, 0.5 - 0.5],
   target_at: [0, 0.5],
+  // THE FLOOR'S WALLS — see the arena editor's wall tool. Each is a segment
+  // and a thickness in metres; empty is an open floor, which is every fight
+  // that has never drawn one.
+  walls: [],
   invisible: false, airborne: false, sliding: false, aim_gliding: false, overshields: false, channeling: false,
   // DRAWN by default — what "With Melee Weapon Equipped" asks, and what every
   // ruler runs. Quick-melee is the OTHER answer and the reason it is a knob.
