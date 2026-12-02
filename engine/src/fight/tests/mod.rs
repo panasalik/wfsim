@@ -347,6 +347,7 @@ impl Default for FightParams {
             duration_seconds: 10.0,
             // ONE BODY — a fixture, not a formation.
             others: Vec::new(),
+            walls: Vec::new(),
             aim_at: None,
             // …and no beam geometry: the fixture is a generic weapon, and a
             // chain is something a weapon DECLARES.

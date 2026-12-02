@@ -56,6 +56,7 @@ fn arena(weapon_bodies: usize, spacing_m: f64) -> Arena {
             .expect("target"),
         body_parts: e.aim_parts(&[("body", 1.0)]).expect("a body"),
         gauge_charging_body_parts: Vec::new(),
+        walls: Vec::new(),
         player_at: Vec2::ORIGIN,
         target_at,
         duration_seconds: DURATION,

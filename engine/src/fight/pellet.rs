@@ -1003,10 +1003,16 @@ pub(super) fn settle_pellet(
         .and_then(|b| active.projectile_speed_mps.map(|v| v * f64::from(b.max_life_seconds)))
         .unwrap_or(active.range_m);
     let in_range = m3d_sweep.is_some() || contact || gap_m <= effective_range_m;
+    // A WALL THE ROUND CANNOT GET THROUGH stops it before the aimed body, and
+    // `struck` is the engagement's own answer to what the line reaches: it is
+    // built from the wall-aware walk, so the body behind a wall that stopped
+    // the round is not in it. Nothing here re-derives the geometry.
+    let blocked_by_wall = m3d_sweep.is_none() && !struck.contains(&0);
     let pellet_lands = if let Some(m) = m3d_sweep {
         !m.hits.is_empty()
     } else {
-        spatial.is_some() || contact || (aim_offset <= crate::rules::space::BODY_RADIUS_M && in_range && !round_aim.lock_miss)
+        !blocked_by_wall
+            && (spatial.is_some() || contact || (aim_offset <= crate::rules::space::BODY_RADIUS_M && in_range && !round_aim.lock_miss))
     };
     // WHERE THE ROUND WENT OFF — ONE EPICENTRE FOR THE WHOLE
     // EXPLOSION.
@@ -1075,6 +1081,10 @@ pub(super) fn settle_pellet(
             // either. Both facts are the same sentence to a reader.
             rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
                 reason: "out of the weapon's range",
+            });
+        } else if blocked_by_wall {
+            rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
+                reason: "a wall is in the way",
             });
         } else if !pellet_lands {
             rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
@@ -1221,11 +1231,12 @@ pub(super) fn settle_pellet(
         Some(r) if pellet_lands && r.blast_kind == crate::model::BlastKind::Terminal => {
             let aim = params.aim_point();
             crate::rules::space::Detonation {
-                at: crate::rules::space::dissipation_point(
+                at: crate::rules::space::dissipation_point_with_walls(
                     det.at,
                     crate::rules::space::muzzle(params.player_at, aim),
                     aim,
                     body_at,
+                    &params.walls,
                     // …WITH WHAT A LIVE GRANT ADDS, the line `land_the_shot`
                     // walked for this shot's `struck`.
                     params.pierce_with(pierce_live_m),

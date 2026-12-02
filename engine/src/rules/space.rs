@@ -499,6 +499,81 @@ pub fn material_at(perp: f64) -> f64 {
     material_through(BODY_RADIUS_M, perp)
 }
 
+/// A BARRIER ON THE FLOOR — a straight run of material with a thickness, and
+/// the one thing on this plane that is not a body.
+///
+/// It is a RECTANGLE: the segment from `a` to `b`, extended half a thickness to
+/// each side. A shot crossing it pays for the length of its own chord through
+/// that rectangle, exactly as it pays for a body's chord — the same accounting
+/// the punch-through budget states, applied to geometry that cannot be killed.
+///
+/// A WALL IS A SURFACE, NOT A BODY. [`Pierce::every_body`] crosses enemies for
+/// nothing and never crosses this. The Exergis states both numbers in one line
+/// — *"Innate Infinite Body Punch Through, and 0.5 meter punch through for
+/// surfaces"* — and a wall is what that second number exists for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wall {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub thickness_m: f64,
+}
+
+#[wfsim_gas_macro::metered]
+impl Wall {
+    /// The thickness a drawn wall starts at, in metres. One number for the page
+    /// and the engine: a barrier is a barrier.
+    pub const DEFAULT_THICKNESS_M: f64 = 0.5;
+
+    /// WHERE A RAY ENTERS THIS WALL AND HOW MUCH MATERIAL IT CROSSES, as
+    /// `(entry_m, thickness_m)` from `from` along `dir` — the ray-versus-box
+    /// test in the wall's own frame, because the wall is a rectangle and not a
+    /// circle.
+    ///
+    /// A ray that starts INSIDE the wall enters at zero. One that misses, or
+    /// only meets it behind the shooter, returns `None`.
+    pub fn crossing(&self, from: Vec2, dir: Vec2) -> Option<(f64, f64)> {
+        let (ax, ay) = (self.b.x - self.a.x, self.b.y - self.a.y);
+        let length = ax.hypot_portable(ay);
+        let half_t = self.thickness_m.max(0.0) * 0.5;
+        if length <= 1e-9 || half_t <= 0.0 {
+            return None;
+        }
+        let (ux, uy) = (ax / length, ay / length);
+        let (nx, ny) = (-uy, ux);
+        let cx = (self.a.x + self.b.x) * 0.5;
+        let cy = (self.a.y + self.b.y) * 0.5;
+        let (rx, ry) = (from.x - cx, from.y - cy);
+        // The ray in the wall's frame: along the segment, and across it.
+        let o = [rx * ux + ry * uy, rx * nx + ry * ny];
+        let d = [dir.x * ux + dir.y * uy, dir.x * nx + dir.y * ny];
+        let half = [length * 0.5, half_t];
+        let mut enter = f64::NEG_INFINITY;
+        let mut exit = f64::INFINITY;
+        for k in 0..2 {
+            if d[k].abs() < 1e-12 {
+                // PARALLEL TO THIS SLAB: inside it for the whole ray, or never.
+                if o[k].abs() > half[k] {
+                    return None;
+                }
+                continue;
+            }
+            let t1 = (-half[k] - o[k]) / d[k];
+            let t2 = (half[k] - o[k]) / d[k];
+            let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+            enter = enter.max(lo);
+            exit = exit.min(hi);
+            if enter > exit {
+                return None;
+            }
+        }
+        if exit <= 0.0 {
+            return None;
+        }
+        let start = enter.max(0.0);
+        Some((start, (exit - start).max(0.0)))
+    }
+}
+
 /// What one shot met on its way down the line — see [`traverse`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Traversal {
@@ -507,6 +582,10 @@ pub struct Traversal {
     /// The body it could not get out of, if there was one. `None` means it
     /// crossed every body on the line and carried on.
     pub stopped_in: Option<usize>,
+    /// The wall it could not get through, and where along the ray that wall
+    /// began. `None` means no wall was in the way of what the budget could pay.
+    pub stopped_at_wall: Option<usize>,
+    pub wall_at_m: Option<f64>,
     /// Budget still unspent once it had crossed everything (`0` if it stopped).
     pub left_m: f64,
 }
@@ -565,53 +644,119 @@ pub fn traverse(
     pierce: impl Into<Pierce>,
     width_m: f64,
 ) -> Traversal {
+    traverse_with_walls(muzzle, dir, bodies, &[], pierce, width_m)
+}
+
+/// [`traverse`] WITH THE FLOOR'S WALLS IN IT.
+///
+/// A wall is another thing the ray meets, ordered against the bodies by where
+/// it is met, and paid for out of the same budget. Two rules make it a SURFACE
+/// rather than a body: it is never free to an [`Pierce::every_body`] shot, and
+/// a round that cannot pay for it stops THERE — every body behind it is out of
+/// reach, including the one the shot was aimed at.
+#[wfsim_gas_macro::metered]
+pub fn traverse_with_walls(
+    muzzle: Vec2,
+    dir: Vec2,
+    bodies: &[Vec2],
+    walls: &[Wall],
+    pierce: impl Into<Pierce>,
+    width_m: f64,
+) -> Traversal {
     let pierce = pierce.into();
     let len = dir.x.hypot_portable(dir.y);
     if len <= 0.0 {
-        return Traversal { struck: Vec::new(), stopped_in: None, left_m: 0.0 };
+        return Traversal {
+            struck: Vec::new(),
+            stopped_in: None,
+            stopped_at_wall: None,
+            wall_at_m: None,
+            left_m: 0.0,
+        };
     }
     let (ux, uy) = (dir.x / len, dir.y / len);
-    // Everything on the line, nearest first — the same test `first_hit` makes,
-    // asked of every body rather than of the best one.
-    let mut on_line: Vec<(f64, usize, f64)> = bodies
-        .iter()
-        .enumerate()
-        .filter_map(|(i, b)| {
-            let (px, py) = (b.x - muzzle.x, b.y - muzzle.y);
-            let along = px * ux + py * uy;
-            if along < 0.0 {
-                return None;
-            }
-            let perp = (px * uy - py * ux).abs();
-            // A WIDE PROJECTILE SWEEPS RATHER THAN THREADS. The class the
-            // punch-through page names — "weapons that shoot wide projectiles"
-            // — catches a body its centre line misses, so the reach is half the
-            // width plus the body's own radius. Zero is a RAY, which is every
-            // other weapon and the behaviour this arena has always had.
-            if perp > BODY_RADIUS_M + width_m / 2.0 {
-                return None;
-            }
-            let half = (BODY_RADIUS_M * BODY_RADIUS_M - perp * perp).max(0.0).sqrt();
-            Some(((along - half).max(0.0), i, perp))
-        })
-        .collect();
-    // By entry distance, then by index — the same determinism rule the chain
-    // follows, for the same reason: a tie the game breaks in world-space order
-    // is not reproducible, and a fixed order is.
-    on_line.sort_by(|a, b| {
-        a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1))
+    enum Met {
+        Body { entry: f64, index: usize, perp: f64 },
+        Wall { entry: f64, index: usize, cost: f64 },
+    }
+    let mut met: Vec<Met> = Vec::with_capacity(bodies.len() + walls.len());
+    // Everything on the line — the same test `first_hit` makes, asked of every
+    // body rather than of the best one.
+    for (i, b) in bodies.iter().enumerate() {
+        let (px, py) = (b.x - muzzle.x, b.y - muzzle.y);
+        let along = px * ux + py * uy;
+        if along < 0.0 {
+            continue;
+        }
+        let perp = (px * uy - py * ux).abs();
+        // A WIDE PROJECTILE SWEEPS RATHER THAN THREADS. The class the
+        // punch-through page names — "weapons that shoot wide projectiles"
+        // — catches a body its centre line misses, so the reach is half the
+        // width plus the body's own radius. Zero is a RAY, which is every
+        // other weapon and the behaviour this arena has always had.
+        if perp > BODY_RADIUS_M + width_m / 2.0 {
+            continue;
+        }
+        let half = (BODY_RADIUS_M * BODY_RADIUS_M - perp * perp).max(0.0).sqrt();
+        met.push(Met::Body { entry: (along - half).max(0.0), index: i, perp });
+    }
+    for (i, w) in walls.iter().enumerate() {
+        if let Some((entry, cost)) = w.crossing(muzzle, Vec2::new(ux, uy)) {
+            met.push(Met::Wall { entry, index: i, cost });
+        }
+    }
+    // By entry distance, then a body before a wall at the same place, then by
+    // index — the same determinism rule the chain follows: a tie the game
+    // breaks in world-space order is not reproducible, and a fixed order is.
+    met.sort_by(|a, b| {
+        let key = |m: &Met| match m {
+            Met::Body { entry, .. } => (*entry, 0u8, 0usize),
+            Met::Wall { entry, .. } => (*entry, 1u8, 0usize),
+        };
+        let (ea, ka, _) = key(a);
+        let (eb, kb, _) = key(b);
+        ea.partial_cmp(&eb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(ka.cmp(&kb))
+            .then(match (a, b) {
+                (Met::Body { index: x, .. }, Met::Body { index: y, .. })
+                | (Met::Wall { index: x, .. }, Met::Wall { index: y, .. }) => x.cmp(y),
+                _ => std::cmp::Ordering::Equal,
+            })
     });
     let mut budget = pierce.metres.max(0.0);
-    let mut struck = Vec::with_capacity(on_line.len());
-    for (_, i, perp) in &on_line {
-        struck.push(*i);
-        let cost = if pierce.every_body { 0.0 } else { material_at(*perp) };
-        if budget + 1e-9 < cost {
-            return Traversal { struck, stopped_in: Some(*i), left_m: 0.0 };
+    let mut struck = Vec::with_capacity(bodies.len());
+    for m in &met {
+        match m {
+            Met::Body { index, perp, .. } => {
+                struck.push(*index);
+                let cost = if pierce.every_body { 0.0 } else { material_at(*perp) };
+                if budget + 1e-9 < cost {
+                    return Traversal {
+                        struck,
+                        stopped_in: Some(*index),
+                        stopped_at_wall: None,
+                        wall_at_m: None,
+                        left_m: 0.0,
+                    };
+                }
+                budget -= cost;
+            }
+            Met::Wall { index, cost, entry } => {
+                if budget + 1e-9 < *cost {
+                    return Traversal {
+                        struck,
+                        stopped_in: None,
+                        stopped_at_wall: Some(*index),
+                        wall_at_m: Some(*entry),
+                        left_m: 0.0,
+                    };
+                }
+                budget -= *cost;
+            }
         }
-        budget -= cost;
     }
-    Traversal { struck, stopped_in: None, left_m: budget }
+    Traversal { struck, stopped_in: None, stopped_at_wall: None, wall_at_m: None, left_m: budget }
 }
 
 /// Every body a shot passes through — [`traverse`]'s first answer, kept as its
@@ -625,6 +770,19 @@ pub fn struck_along(
     width_m: f64,
 ) -> Vec<usize> {
     traverse(muzzle, dir, bodies, pierce, width_m).struck
+}
+
+/// …and with a wall between them, its own name for the same reason.
+#[wfsim_gas_macro::metered]
+pub fn struck_along_with_walls(
+    muzzle: Vec2,
+    dir: Vec2,
+    bodies: &[Vec2],
+    walls: &[Wall],
+    pierce: impl Into<Pierce>,
+    width_m: f64,
+) -> Vec<usize> {
+    traverse_with_walls(muzzle, dir, bodies, walls, pierce, width_m).struck
 }
 
 /// WHERE A TERMINAL BLAST GOES OFF — `data::weapons::BlastKind::Terminal`.
@@ -661,14 +819,34 @@ pub fn dissipation_point(
     pierce: impl Into<Pierce>,
     width_m: f64,
 ) -> Vec2 {
+    dissipation_point_with_walls(contact, muzzle, aim_at, bodies, &[], pierce, width_m)
+}
+
+/// [`dissipation_point`] with the floor's walls in it — a round that cannot
+/// get through a wall goes off ON it, which is the one place a terminal blast
+/// has to know that the floor is not empty.
+#[wfsim_gas_macro::metered]
+pub fn dissipation_point_with_walls(
+    contact: Vec2,
+    muzzle: Vec2,
+    aim_at: Vec2,
+    bodies: &[Vec2],
+    walls: &[Wall],
+    pierce: impl Into<Pierce>,
+    width_m: f64,
+) -> Vec2 {
     let pierce = pierce.into();
     let (dx, dy) = (aim_at.x - muzzle.x, aim_at.y - muzzle.y);
     let len = dx.hypot_portable(dy);
-    if len <= 0.0 || !pierce.passes_a_body() {
+    if len <= 0.0 || (!pierce.passes_a_body() && walls.is_empty()) {
         return contact;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let t = traverse(muzzle, Vec2::new(dx, dy), bodies, pierce, width_m);
+    let t = traverse_with_walls(muzzle, Vec2::new(dx, dy), bodies, walls, pierce, width_m);
+    if let (Some(_), Some(at)) = (t.stopped_at_wall, t.wall_at_m) {
+        // IT RAN OUT IN THE WALL. The epicentre is the entry face.
+        return Vec2::new(muzzle.x + ux * at, muzzle.y + uy * at);
+    }
     if let Some(i) = t.stopped_in {
         // IT RAN OUT INSIDE THIS ONE. The epicentre is its surface facing the
         // shooter — the convention the contact case uses, so a round that
@@ -1441,5 +1619,80 @@ mod tests {
         // …AND NOT PAST ITS FLIGHT RANGE: at 6 m of reach the crowd is out.
         let short = best_detonation(contact, me, aimed, &crowd, 4.8, 6.0);
         assert!(short.y <= 6.0 + 1e-6, "{short:?}");
+    }
+
+    /// A WALL STOPS WHAT CANNOT PAY FOR IT, AND A BODY BEHIND IT IS OUT OF
+    /// REACH — the whole reason to draw one.
+    #[test]
+    fn a_wall_stops_a_shot_its_budget_cannot_get_through() {
+        let muzzle = Vec2::ORIGIN;
+        let dir = Vec2::new(0.0, 1.0);
+        let bodies = [Vec2::new(0.0, 5.0)];
+        let wall = Wall { a: Vec2::new(-2.0, 2.0), b: Vec2::new(2.0, 2.0), thickness_m: 0.5 };
+        let stopped = traverse_with_walls(muzzle, dir, &bodies, &[wall], 0.0, 0.0);
+        assert!(stopped.struck.is_empty(), "the body behind it is not reached: {:?}", stopped.struck);
+        assert_eq!(stopped.stopped_at_wall, Some(0));
+        assert!((stopped.wall_at_m.unwrap() - 1.75).abs() < 1e-9, "{:?}", stopped.wall_at_m);
+        // …AND ENOUGH BUDGET CROSSES IT AND REACHES THE BODY.
+        let through = traverse_with_walls(muzzle, dir, &bodies, &[wall], 0.6, 0.0);
+        assert_eq!(through.struck, vec![0]);
+        assert_eq!(through.stopped_at_wall, None);
+    }
+
+    /// INFINITE BODY PUNCH THROUGH IS NOT SURFACE PUNCH THROUGH. The Exergis
+    /// states both numbers in one line; a wall is what the second is for.
+    #[test]
+    fn every_body_does_not_cross_a_wall() {
+        let muzzle = Vec2::ORIGIN;
+        let dir = Vec2::new(0.0, 1.0);
+        let bodies = [Vec2::new(0.0, 5.0)];
+        let wall = Wall { a: Vec2::new(-2.0, 2.0), b: Vec2::new(2.0, 2.0), thickness_m: 0.5 };
+        let pierce = Pierce { metres: 0.0, every_body: true };
+        let t = traverse_with_walls(muzzle, dir, &bodies, &[wall], pierce, 0.0);
+        assert!(t.struck.is_empty());
+        assert_eq!(t.stopped_at_wall, Some(0));
+    }
+
+    /// A WALL COSTS THE RAY'S OWN CHORD, not its nominal thickness: a shot
+    /// crossing at 45 degrees goes half again as far through the same wall.
+    #[test]
+    fn a_wall_costs_the_material_the_ray_crosses() {
+        // LONG ENOUGH THAT THE 45 DEGREE RAY CROSSES THE FULL SLAB rather than
+        // leaving through the wall's end, which is a different (shorter) chord.
+        let wall = Wall { a: Vec2::new(-20.0, 2.0), b: Vec2::new(20.0, 2.0), thickness_m: 0.5 };
+        let (_, head_on) = wall.crossing(Vec2::ORIGIN, Vec2::new(0.0, 1.0)).expect("straight through");
+        let diag = Vec2::new(1.0, 1.0);
+        let len = (diag.x * diag.x + diag.y * diag.y).sqrt();
+        let (_, at_45) = wall.crossing(Vec2::ORIGIN, Vec2::new(diag.x / len, diag.y / len)).expect("crossed at 45");
+        assert!((head_on - 0.5).abs() < 1e-9, "{head_on}");
+        assert!((at_45 - 0.5 * 2f64.sqrt()).abs() < 1e-9, "{at_45}");
+        assert!(at_45 > head_on);
+    }
+
+    /// A WALL BEHIND THE TARGET IS NOT IN THE SHOT'S WAY. It can stop the
+    /// budget from reaching anything FURTHER, but the body already struck is
+    /// struck — otherwise every fight would be scored as if it stood in a
+    /// corridor facing a dead end.
+    #[test]
+    fn a_wall_behind_the_body_does_not_unstrike_it() {
+        let muzzle = Vec2::ORIGIN;
+        let dir = Vec2::new(0.0, 1.0);
+        let bodies = [Vec2::new(0.0, 5.0)];
+        let wall = Wall { a: Vec2::new(-2.0, 8.0), b: Vec2::new(2.0, 8.0), thickness_m: 0.5 };
+        let t = traverse_with_walls(muzzle, dir, &bodies, &[wall], 0.6, 0.0);
+        assert_eq!(t.struck, vec![0]);
+        assert_eq!(t.stopped_at_wall, Some(0), "the leftover budget still stops at it");
+    }
+
+    /// A TERMINAL BLAST GOES OFF ON THE WALL IT CANNOT GET THROUGH.
+    #[test]
+    fn a_terminal_blast_detonates_on_the_wall() {
+        let muzzle = Vec2::ORIGIN;
+        let aim = Vec2::new(0.0, 20.0);
+        let bodies = [Vec2::new(0.0, 5.0)];
+        let contact = Vec2::new(0.0, 5.0 - BODY_RADIUS_M);
+        let wall = Wall { a: Vec2::new(-2.0, 2.0), b: Vec2::new(2.0, 2.0), thickness_m: 0.5 };
+        let at = dissipation_point_with_walls(contact, muzzle, aim, &bodies, &[wall], 0.0, 0.0);
+        assert!((at.y - 1.75).abs() < 1e-9, "{at:?}");
     }
 }
