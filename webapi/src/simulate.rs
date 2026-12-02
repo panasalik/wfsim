@@ -2787,6 +2787,35 @@ mod wall_tests {
         assert_eq!(dps(&behind), dps(&open), "{behind}");
     }
 
+    /// AN EXPLOSIVE STOPPED BY A WALL GOES OFF ON IT, not on the body behind
+    /// it: no direct hit, and the blast's falloff is measured from the wall.
+    /// Moving the wall further from the shooter moves the epicentre further
+    /// from the target, so the number has to fall.
+    #[test]
+    fn an_explosive_detonates_on_the_wall() {
+        let rocket = |wall_y: f64| {
+            simulate_json(&json!({
+                "weapon": "ogris", "mods": [],
+                "enemy": "crewman", "level": 60, "steel_path": false,
+                "duration": 5, "runs": 1, "seed": 7, "metric": "dps",
+                "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+                "walls": [{ "a": [-3.0, wall_y], "b": [3.0, wall_y], "thickness_m": 0.5 }],
+            }))
+        };
+        let near = rocket(5.0);
+        let far = rocket(8.5);
+        for (label, r) in [("near", &near), ("far", &far)] {
+            assert!(r.get("error").is_none(), "{label}: {r}");
+            assert_eq!(r["pellets"].as_f64(), Some(0.0), "{label}: a blocked round is no direct hit: {r}");
+        }
+        assert!(
+            dps(&near) < dps(&far),
+            "the blast must be measured from the wall: {} at 5 m against {} at 8.5 m",
+            dps(&near),
+            dps(&far)
+        );
+    }
+
     /// …AND THE BODY BEHIND A WALL IT CAN PAY FOR IS REACHED. A Shred's metre
     /// is more than this wall, so the fight is the open one's.
     #[test]
