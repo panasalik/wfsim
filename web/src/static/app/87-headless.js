@@ -452,6 +452,12 @@ function headlessDefaultScenario(meta, contact, metric) {
     // two bodies can be, which is what point blank means once they have a size.
     player_at: [...(d.player_at || [0, 0])],
     target_at: [...(d.target_at || [0, contact])],
+    // THE FLOOR'S WALLS: the fight's own geometry, never the unit's.
+    walls: (Array.isArray(d.walls) ? d.walls : []).map((w) => ({
+      a: [Number((w.a || [])[0]) || 0, Number((w.a || [])[1]) || 0],
+      b: [Number((w.b || [])[0]) || 0, Number((w.b || [])[1]) || 0],
+      thickness_m: Number(w.thickness_m) > 0 ? Number(w.thickness_m) : 0.5,
+    })),
     // THE REST OF THE FORMATION — every body that is not the one being aimed
     // at. Each is wholly its own: a place, and optionally
     // its own unit and level. What it omits it takes from the target above, so

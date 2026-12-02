@@ -2746,3 +2746,115 @@ mod every_incarnon_weapon_on_its_defaults {
 "));
     }
 }
+
+/// A WALL BETWEEN THE TWO OF THEM IS GEOMETRY THE SHOT HAS TO PAY FOR, and the
+/// fight's own budget decides whether it does. These assert the two ends of
+/// that: a wall the weapon cannot get through deals nothing, a wall behind the
+/// body does not change what it already took.
+#[cfg(test)]
+mod wall_tests {
+    use crate::simulate::simulate_json;
+    use serde_json::{json, Value};
+
+    fn fight(walls: Value) -> Value {
+        simulate_json(&json!({
+            "weapon": "lex_prime", "mods": [],
+            "enemy": "crewman", "level": 60, "steel_path": false,
+            "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+            "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+            "walls": walls,
+        }))
+    }
+
+    fn dps(v: &Value) -> f64 {
+        v.get("dps").and_then(Value::as_f64).unwrap_or(-1.0)
+    }
+
+    #[test]
+    fn a_wall_the_shot_cannot_get_through_stops_it() {
+        let open = fight(json!([]));
+        assert!(open.get("error").is_none(), "{open}");
+        assert!(dps(&open) > 0.0, "{open}");
+        let walled = fight(json!([{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }]));
+        assert!(walled.get("error").is_none(), "{walled}");
+        assert_eq!(dps(&walled), 0.0, "a wall between them is not a shot: {walled}");
+    }
+
+    #[test]
+    fn a_wall_behind_the_body_changes_nothing() {
+        let open = fight(json!([]));
+        let behind = fight(json!([{ "a": [-3.0, 15.0], "b": [3.0, 15.0], "thickness_m": 0.5 }]));
+        assert_eq!(dps(&behind), dps(&open), "{behind}");
+    }
+
+    /// AN EXPLOSIVE STOPPED BY A WALL GOES OFF ON IT, not on the body behind
+    /// it: no direct hit, and the blast's falloff is measured from the wall.
+    /// Moving the wall further from the shooter moves the epicentre further
+    /// from the target, so the number has to fall.
+    #[test]
+    fn an_explosive_detonates_on_the_wall() {
+        let rocket = |wall_y: f64| {
+            simulate_json(&json!({
+                "weapon": "ogris", "mods": [],
+                "enemy": "crewman", "level": 60, "steel_path": false,
+                "duration": 5, "runs": 1, "seed": 7, "metric": "dps",
+                "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+                "walls": [{ "a": [-3.0, wall_y], "b": [3.0, wall_y], "thickness_m": 0.5 }],
+            }))
+        };
+        let near = rocket(5.0);
+        let far = rocket(8.5);
+        for (label, r) in [("near", &near), ("far", &far)] {
+            assert!(r.get("error").is_none(), "{label}: {r}");
+            assert_eq!(r["pellets"].as_f64(), Some(0.0), "{label}: a blocked round is no direct hit: {r}");
+        }
+        assert!(
+            dps(&near) < dps(&far),
+            "the blast must be measured from the wall: {} at 5 m against {} at 8.5 m",
+            dps(&near),
+            dps(&far)
+        );
+    }
+
+    /// A SCENE FIGHT KEEPS ITS SCENE. The wall is asked whether it is in front
+    /// of the aim point; what gets past it is still the scene's shot, so a wall
+    /// that is NOT in the way cannot move the number.
+    #[test]
+    fn a_scene_fight_keeps_its_scene_and_still_stops_at_a_wall() {
+        let scene = |walls: Value| {
+            simulate_json(&json!({
+                "weapon": "lex_prime", "mods": [],
+                "enemy": "crewman", "level": 60, "steel_path": false,
+                "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+                "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+                "scene_3d": { "preset": "source_standard", "placement": { "kind": "supplied" } },
+                "walls": walls,
+            }))
+        };
+        let open = scene(json!([]));
+        assert!(open.get("error").is_none(), "{open}");
+        assert!(dps(&open) > 0.0, "{open}");
+        let between = scene(json!([{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }]));
+        assert_eq!(dps(&between), 0.0, "{between}");
+        let behind = scene(json!([{ "a": [-3.0, 15.0], "b": [3.0, 15.0], "thickness_m": 0.5 }]));
+        assert_eq!(
+            dps(&behind), dps(&open),
+            "a wall behind the aim point must leave the scene's fight alone: {behind}"
+        );
+    }
+
+    /// …AND THE BODY BEHIND A WALL IT CAN PAY FOR IS REACHED. A Shred's metre
+    /// is more than this wall, so the fight is the open one's.
+    #[test]
+    fn punch_through_gets_through_a_wall_it_can_pay_for() {
+        let through = simulate_json(&json!({
+            "weapon": "lex_prime", "mods": ["seeker"],
+            "enemy": "crewman", "level": 60, "steel_path": false,
+            "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+            "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+            "walls": [{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }],
+        }));
+        assert!(through.get("error").is_none(), "{through}");
+        assert!(dps(&through) > 0.0, "1.2 m of punch through crosses a 0.5 m wall: {through}");
+    }
+}

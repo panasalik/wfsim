@@ -1261,6 +1261,10 @@ pub fn meta_json() -> Value {
         // axis-list bug this file guards against: two declarations of one fact,
         // and the day one moves the other is silently wrong.
         "max_bodies": wfsim_engine::formation::MAX_BODIES,
+        // THE SAME NUMBER THE ENGINE CAPS AT, for the wall tool — a page that
+        // offered one more wall than the request accepts would refuse a fight
+        // the picture showed.
+        "max_walls": wfsim_engine::arena::MAX_WALLS,
         "scene_3d_source_default": crate::scene_profiles::source_default_choices(),
         // …AND HOW MANY GUNS, for the same reason and out of the same rule.
         // The roster is a list on the page and a `Vec` in the fight, and the

@@ -109,7 +109,7 @@ fn default_headshot_pct(info: &WeaponInfo) -> f64 {
 /// A BROKEN ONE IS AN ERROR, not a silent fallback to the default target: the
 /// number a fight produces is meaningless if the target was quietly not the
 /// one asked for.
-fn custom_enemies(v: &Value) -> Result<Vec<wfsim_engine::data::enemies::EnemySpec>, String> {
+pub(crate) fn custom_enemies(v: &Value) -> Result<Vec<wfsim_engine::data::enemies::EnemySpec>, String> {
     let Some(arr) = v.get("custom_enemies").and_then(|a| a.as_array()) else {
         return Ok(Vec::new());
     };
@@ -780,6 +780,12 @@ pub(crate) fn parse_fight(v: &Value) -> Result<Fight, Value> {
         target_at = planar(scene.root(0));
         for (i, other) in others.iter_mut().enumerate() { other.at = planar(scene.root(i + 1)); }
     }
+    // THE FLOOR'S WALLS — geometry the shot meets and cannot damage.
+    let walls = walls_from(v)?;
+    // …AND A SCENE KEEPS ITS OWN AIM MODEL. A wall blocks what the floor-map
+    // ray would reach; the shot that gets past it is still the scene's, which
+    // is what stops adding a wall from silently moving the fight to another
+    // geometry.
     // ---- the ARENA: both actors, and how long they are at it. Assembled
     // once and handed whole to whichever constructor runs, so the two forms
     // of a cycle cannot end up fighting two different fights.
@@ -807,6 +813,7 @@ pub(crate) fn parse_fight(v: &Value) -> Result<Fight, Value> {
         // optimizer searches the one the replay will run without a line of
         // optimizer code.
         others,
+        walls,
         // WHERE THE WEAPON POINTS. `None` is at the target, which is the fight
         // every golden value and both boards rest on.
         aim_at,
@@ -1124,6 +1131,44 @@ pub(crate) fn empowerment_from(
 /// nine identical enemies is nine positions and nothing else.
 fn formation_enemy<'a>(entry: &'a Value, enemy_id: &'a str) -> &'a str {
     entry.get("enemy").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(enemy_id)
+}
+
+/// THE FLOOR'S WALLS, as the scenario drew them: `walls: [{a:[x,y], b:[x,y],
+/// thickness_m}]`. Absent is an empty floor, which is every fight that has
+/// never drawn one.
+///
+/// A wall is refused rather than guessed at when it has no two points: the
+/// fight would silently run an open floor the page showed as a corridor.
+fn walls_from(v: &Value) -> Result<Vec<wfsim_engine::rules::space::Wall>, Value> {
+    use wfsim_engine::arena::MAX_WALLS;
+    let Some(list) = v.get("walls").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    if list.len() > MAX_WALLS {
+        return Err(err_json(format!("{} walls, and a floor holds at most {MAX_WALLS}", list.len())));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for (i, w) in list.iter().enumerate() {
+        let point = |key: &str| -> Option<wfsim_engine::rules::space::Vec2> {
+            let a = w.get(key)?.as_array()?;
+            if a.len() != 2 {
+                return None;
+            }
+            let (x, y) = (a[0].as_f64()?, a[1].as_f64()?);
+            (x.is_finite() && y.is_finite()).then(|| wfsim_engine::rules::space::Vec2::new(x, y))
+        };
+        let (Some(a), Some(b)) = (point("a"), point("b")) else {
+            return Err(err_json(format!("wall {} needs a point at each end", i + 1)));
+        };
+        let thickness_m = w
+            .get("thickness_m")
+            .and_then(Value::as_f64)
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(wfsim_engine::rules::space::Wall::DEFAULT_THICKNESS_M)
+            .clamp(0.01, 10.0);
+        out.push(wfsim_engine::rules::space::Wall { a, b, thickness_m });
+    }
+    Ok(out)
 }
 
 fn formation_from(
