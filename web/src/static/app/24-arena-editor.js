@@ -612,7 +612,7 @@ function mountArenaCanvas(host, s, en, opts) {
       // THE WALL BRUSH'S ONE KNOB. What a new wall is drawn at, in metres —
       // the number the fight charges the shot for getting through it.
       + `<label class="arc-opt" title="${escHtml(tr("how thick a wall the wall tool draws, in metres"))}">${
-        escHtml(tr("wall"))} <input type="number" class="arc-wall-t" data-wall-t min="0.05" max="10" step="0.05"
+        escHtml(tr("wall"))}<input type="number" class="arc-wall-t" data-wall-t min="0.05" max="10" step="0.05"
           value="${wallThickness}"${dis()}></label>`;
   }
 
