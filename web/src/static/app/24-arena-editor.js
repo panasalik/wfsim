@@ -173,11 +173,18 @@ function mountArenaCanvas(host, s, en, opts) {
   let wallDraft = null;
   const sel = new Set();          // indices into `arenaBodies(s)`
   let space = false, panning = false, dragging = false, marquee = null;
-  let mode = null, last = null, dragFrom = null, painted = null;
+  let mode = null, last = null, dragAnchor = null, dragStart = null, dragBase = null, painted = null;
   const touches = new Map();
   let pinch = null;
 
-  const gridStep = () => (view.k < 9 ? 10 : 2);
+  // THE FLOOR IS LAID OUT IN METRES, so the grid says so: one-metre lines with
+  // a five-metre one every fifth, the unit a fight is placed in and the unit
+  // the distance presets are named in. Zoomed out far enough that a metre is a
+  // few pixels, the pair steps up to five and twenty-five rather than turning
+  // the floor into a solid tone — and SNAPPING FOLLOWS THE FINE LINE, so what
+  // you land on is always a line you can see.
+  const gridUnits = () => (view.k >= 9 ? { fine: 1, major: 5 } : { fine: 5, major: 25 });
+  const gridStep = () => gridUnits().fine;
   const snapTo = (p) => {
     if (!snapGrid) return p;
     const g = gridStep();
@@ -202,13 +209,12 @@ function mountArenaCanvas(host, s, en, opts) {
   }
 
   function grid() {
-    const step = gridStep();
+    const { fine, major } = gridUnits();
     const [x0, y1] = mt(0, 0), [x1, y0] = mt(W, H);
     ctx.lineWidth = 1;
-    for (let pass = 0; pass < 2; pass++) {
-      const g = pass ? step * 5 : step;
-      if (pass === 0 && view.k * g < 11) continue;
-      ctx.strokeStyle = pass ? cssv("arc-grid2") : cssv("arc-grid");
+    const lines = (g, style) => {
+      if (view.k * g < 6) return;
+      ctx.strokeStyle = style;
       ctx.beginPath();
       for (let x = Math.ceil(x0 / g) * g; x <= x1; x += g) {
         const q = Math.round(px([x, 0])[0]) + 0.5;
@@ -219,7 +225,44 @@ function mountArenaCanvas(host, s, en, opts) {
         ctx.moveTo(0, q); ctx.lineTo(W, q);
       }
       ctx.stroke();
-    }
+    };
+    // THE METRE IS THE FAINT LINE, the five the one you lay a fight out on.
+    // Two theme tokens rather than two invented colours: the palette already
+    // says what a hairline and a readable line are.
+    lines(fine, cssv("line"));
+    lines(major, cssv("muted"));
+  }
+
+  // A BAR IN THE CORNER, so the floor carries a unit before anything stands on
+  // it. The longest round length that fits, never a fraction of one.
+  let scaleNow = { metres: 1, px: 0 };
+  function scaleBar() {
+    const steps = [1, 2, 5, 10, 20, 50, 100];
+    // BOTTOM RIGHT, beside the read-out rather than under the tool column:
+    // the left edge is where the brush and its switches already sit, and a
+    // scale hidden behind a panel is not a scale.
+    const readout = host.querySelector(".arc-read");
+    const reserve = (readout ? readout.getBoundingClientRect().width : 0) + 28;
+    const widest = Math.max(40, Math.min(150, W - reserve - 24));
+    let metres = steps[0];
+    for (const s of steps) if (s * view.k <= widest) metres = s;
+    const len = metres * view.k;
+    const x = Math.max(12, W - reserve - len);
+    const y = H - 14;
+    scaleNow = { metres, px: len, x, y };
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = cssv("text-2");
+    ctx.fillStyle = cssv("text-2");
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 5);
+    ctx.moveTo(x, y); ctx.lineTo(x + len, y);
+    ctx.moveTo(x + len, y - 5); ctx.lineTo(x + len, y + 5);
+    ctx.stroke();
+    ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(metres + " m", x + len, y - 8);
   }
 
   function draw() {
@@ -330,6 +373,7 @@ function mountArenaCanvas(host, s, en, opts) {
       ctx.strokeStyle = cssv("accent"); ctx.lineWidth = 1;
       ctx.setLineDash([4, 3]); ctx.strokeRect(lx + 0.5, ly + 0.5, w, h); ctx.setLineDash([]);
     }
+    scaleBar();
     paintReadout();
     paintInspector();
   }
@@ -747,7 +791,23 @@ function mountArenaCanvas(host, s, en, opts) {
       selWall = null;
       if (e.shiftKey) (sel.has(i) ? sel.delete(i) : sel.add(i));
       else if (!sel.has(i)) { sel.clear(); sel.add(i); }
-      mode = "move"; dragging = true; dragFrom = snapTo(p); cursor(); draw();
+      mode = "move"; dragging = true;
+      dragAnchor = i; dragStart = [p[0], p[1]];
+      // WHERE EVERY SELECTED BODY STOOD WHEN THE GESTURE BEGAN. A drag reads
+      // from HERE on every move, never from where the previous move left it:
+      // adding the pointer's total travel to a body that has already moved
+      // spends that travel again each frame, which walks a body off the floor
+      // in a dozen pixels.
+      dragBase = new Map();
+      for (const k of sel) {
+        const at = bodyAt(k);
+        if (at) dragBase.set(k, [at[0], at[1]]);
+      }
+      if (!dragBase.has(i)) {
+        const at = bodyAt(i);
+        if (at) dragBase.set(i, [at[0], at[1]]);
+      }
+      cursor(); draw();
       return;
     }
     // …THEN A WALL: it is a thing on the floor you can pick and delete, and
@@ -791,20 +851,32 @@ function mountArenaCanvas(host, s, en, opts) {
       draw(); return;
     }
     if (mode === "move") {
-      const to = snapTo(p);
-      const dx = to[0] - dragFrom[0], dy = to[1] - dragFrom[1];
-      if (!dx && !dy) return;
-      // EVERY SELECTED BODY MOVES BY ONE DELTA, and each is settled on its own
-      // so the block cannot be pushed through somebody standing outside it.
-      for (const i of sel) {
-        const b = bodyAt(i);
-        if (!b) continue;
-        const want = [b[0] + dx, b[1] + dy];
-        const at = collide ? arenaSettle(s, want, i) : want;
-        if (at === null) continue;
-        if (i === 0) s.target_at = at; else s.formation[i - 1].at = at;
+      const base = dragBase && dragBase.get(dragAnchor);
+      if (!base) return;
+      // SNAP THE BODY, NOT THE FINGER. Quantising the POINTER would move a body
+      // by whole grid steps from wherever it already stood, so one pinned at
+      // (0.1, 0) could never reach an intersection. The grabbed body is placed
+      // on the grid and everything selected follows by that same delta, which
+      // keeps a formation's shape while it lands on the lines.
+      let dx = p[0] - dragStart[0], dy = p[1] - dragStart[1];
+      if (snapGrid) {
+        const to = snapTo([base[0] + dx, base[1] + dy]);
+        dx = to[0] - base[0];
+        dy = to[1] - base[1];
       }
-      dragFrom = to; draw(); return;
+      if (!dx && !dy) return;
+      // EVERY SELECTED BODY MOVES BY ONE DELTA FROM ITS OWN START, and each is
+      // settled on its own so the block cannot be pushed through somebody
+      // standing outside it.
+      for (const k of sel) {
+        const from = dragBase.get(k);
+        if (!from) continue;
+        const want = [from[0] + dx, from[1] + dy];
+        const at = collide ? arenaSettle(s, want, k) : want;
+        if (at === null) continue;
+        if (k === 0) s.target_at = at; else s.formation[k - 1].at = at;
+      }
+      draw(); return;
     }
     if (mode === "marquee") {
       marquee.b = [lx, ly];
@@ -854,7 +926,7 @@ function mountArenaCanvas(host, s, en, opts) {
         wrote = false;
       }
     }
-    mode = null; panning = false; dragging = false; painted = null;
+    mode = null; panning = false; dragging = false; painted = null; dragBase = null;
     cursor();
     if (wrote) changed(); else draw();
   };
@@ -934,6 +1006,7 @@ function mountArenaCanvas(host, s, en, opts) {
     get sel() { return sel; },
     get snap() { return snapGrid; },
     get collide() { return collide; },
+    get scale() { return scaleNow; },
   };
   // READ-ONLY SAYS SO ON THE HOST, the same class the SVG scene set — it is
   // what tells a reader (and a check) that this copy is a picture rather than
