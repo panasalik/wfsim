@@ -2746,3 +2746,59 @@ mod every_incarnon_weapon_on_its_defaults {
 "));
     }
 }
+
+/// A WALL BETWEEN THE TWO OF THEM IS GEOMETRY THE SHOT HAS TO PAY FOR, and the
+/// fight's own budget decides whether it does. These assert the two ends of
+/// that: a wall the weapon cannot get through deals nothing, a wall behind the
+/// body does not change what it already took.
+#[cfg(test)]
+mod wall_tests {
+    use crate::simulate::simulate_json;
+    use serde_json::{json, Value};
+
+    fn fight(walls: Value) -> Value {
+        simulate_json(&json!({
+            "weapon": "lex_prime", "mods": [],
+            "enemy": "crewman", "level": 60, "steel_path": false,
+            "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+            "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+            "walls": walls,
+        }))
+    }
+
+    fn dps(v: &Value) -> f64 {
+        v.get("dps").and_then(Value::as_f64).unwrap_or(-1.0)
+    }
+
+    #[test]
+    fn a_wall_the_shot_cannot_get_through_stops_it() {
+        let open = fight(json!([]));
+        assert!(open.get("error").is_none(), "{open}");
+        assert!(dps(&open) > 0.0, "{open}");
+        let walled = fight(json!([{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }]));
+        assert!(walled.get("error").is_none(), "{walled}");
+        assert_eq!(dps(&walled), 0.0, "a wall between them is not a shot: {walled}");
+    }
+
+    #[test]
+    fn a_wall_behind_the_body_changes_nothing() {
+        let open = fight(json!([]));
+        let behind = fight(json!([{ "a": [-3.0, 15.0], "b": [3.0, 15.0], "thickness_m": 0.5 }]));
+        assert_eq!(dps(&behind), dps(&open), "{behind}");
+    }
+
+    /// …AND THE BODY BEHIND A WALL IT CAN PAY FOR IS REACHED. A Shred's metre
+    /// is more than this wall, so the fight is the open one's.
+    #[test]
+    fn punch_through_gets_through_a_wall_it_can_pay_for() {
+        let through = simulate_json(&json!({
+            "weapon": "lex_prime", "mods": ["seeker"],
+            "enemy": "crewman", "level": 60, "steel_path": false,
+            "duration": 10, "runs": 1, "seed": 7, "metric": "dps",
+            "player_at": [0.0, 0.0], "target_at": [0.0, 10.0],
+            "walls": [{ "a": [-3.0, 5.0], "b": [3.0, 5.0], "thickness_m": 0.5 }],
+        }));
+        assert!(through.get("error").is_none(), "{through}");
+        assert!(dps(&through) > 0.0, "1.2 m of punch through crosses a 0.5 m wall: {through}");
+    }
+}
