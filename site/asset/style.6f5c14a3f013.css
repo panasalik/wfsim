@@ -637,6 +637,12 @@ body:is(.on-enemies,.on-rivens,.on-ranalyst,.on-build-library,.on-optimizer) :is
    placed so it costs the row NO width — the grid is two tracks wide on a
    phone and the mod NAME is what has to keep the room (check_mobile). */
 .slot .slotno{position:absolute;right:6px;bottom:3px;font-size:9px;line-height:1;color:var(--muted);opacity:.75;pointer-events:none;font-variant-numeric:tabular-nums}
+/* Polarity art is black line work on transparent: keep it dark on light
+   surfaces, invert it to white in dark mode and on active accent pills. */
+img.pol{filter:var(--pol-filter,none)}
+@media (prefers-color-scheme: dark){:root:where(:not([data-theme="light"])){--pol-filter:invert(1)}}
+:root[data-theme="dark"]{--pol-filter:invert(1)}
+.oseg .seg.pol.on img.pol{filter:invert(1)}
 .slot .pol{width:16px;height:16px}
 .pol-btn{flex:none;width:26px;height:26px;display:flex;align-items:center;justify-content:center;background:var(--plane);border:1px solid var(--line);border-radius:6px;cursor:pointer;padding:0}
 .pol-btn:hover{border-color:var(--accent)}
@@ -1231,6 +1237,7 @@ span.warn{color:var(--critical);font-size:11px;align-self:center}
 .hero-note a:hover{color:var(--accent)}
 body.on-home .home-page{max-width:1120px;padding-top:0}
 .home-hero{position:relative;padding:48px 0 34px;isolation:isolate}
+.on-home.wsearch-open .home-hero{z-index:16}
 .home-hero::before{content:"";position:absolute;z-index:-1;inset:0 0 0 25%;pointer-events:none;background:radial-gradient(ellipse at 75% 25%,color-mix(in srgb,var(--gold) 7%,transparent),transparent 65%);mask-image:linear-gradient(90deg,transparent,black 18%,black 78%,transparent)}
 .home-hero>.hero-stance{font-size:11px;letter-spacing:.19em;text-transform:uppercase;color:var(--gold);margin:0 0 18px;font-weight:600}
 .home-hero .hero-h{font-size:72px;line-height:1.04;font-weight:650;letter-spacing:-.055em;margin:0 0 20px;max-width:1000px}
@@ -1635,17 +1642,22 @@ body.on-home #home-nav .slotf-search{display:none}
 .pundo .pop[disabled]{opacity:.3;cursor:default}
 
 /* Share panel — the link and the card, on the build bar. */
-.pshare{flex-basis:100%;margin-top:8px}
+.pshare{flex-basis:100%;margin-top:8px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .sh-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .sh-url{flex:1;min-width:240px;background:var(--panel3);color:var(--text);
   border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;font-size:12px}
+.cu-btn.sh-primary{background:var(--accent);color:var(--accent-ink,#0b0f14);border-color:var(--accent);font-weight:600}
+.cu-btn.sh-primary:hover:not([disabled]){filter:brightness(1.08)}
+.cu-btn.sh-primary[disabled]{opacity:.5;cursor:default}
+.cu-btn.sh-close{margin-left:auto;padding:4px 9px;color:var(--muted);background:transparent}
+.cu-btn.sh-close:hover{color:var(--text)}
 .sh-note{color:var(--muted);font-size:12px;margin:8px 0 6px}
 .sh-opt{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:8px;cursor:pointer}
 /* A SIGNATURE ONLY SOME READERS GET: the option greyed, its words naming whose it is. */
 .sh-opt.sh-locked{color:var(--muted);cursor:default}
 .sh-opt.sh-locked a{color:var(--accent)}
 .sh-opt b{color:var(--gold);font-weight:600}
-.sh-canvas{max-width:100%;height:auto;border:1px solid var(--line);border-radius:10px;display:block}
+.sh-canvas{max-width:100%;max-height:540px;width:auto;height:auto;margin-top:8px;border:1px solid var(--line);border-radius:10px;display:block}
 
 /* THE FIGHT — a target card over the knobs that shape it. The card is the
    selection; the grid under it is what the same encounter is set to. */
@@ -3115,6 +3127,8 @@ a.dtup-b{text-decoration:none}
 .dt-sw small{grid-column:2;color:var(--text-2)}
 .dt-sw:has(input:disabled){opacity:.5;cursor:default}
 .dt-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.dt-error-notice{display:flex;align-items:baseline;gap:8px;overflow-wrap:anywhere}
+.dt-error-notice .dtup-x{flex:none}
 .dt-err{color:var(--critical);font-size:13px;margin:8px 0 0}
 
 /* /download — a reading page, so it takes the support page's measure and its
@@ -4224,9 +4238,35 @@ body.on-build-library #quick-calc,body.on-build-library #share-by,body.on-build-
 
 #warframe-page.wf-library>section:not(#wf-library),
 #warframe-page.wf-library>#wf-caps,#warframe-page.wf-library>#wf-gate,
-#warframe-page.wf-library>#preset-bar-warframes{display:none}
+#warframe-page.wf-library>#preset-bar-warframes,
+#warframe-page.wf-tab-exalted>section:not(#wf-exalted-panel),
+#warframe-page.wf-tab-exalted>#wf-caps,#warframe-page.wf-tab-exalted>#wf-gate,
+#warframe-page.wf-tab-exalted>#preset-bar-warframes,
+#warframe-page.wf-tab-exalted>#wf-library-status,
+#warframe-page.wf-tab-simulator>section:not(#wf-sim-panel),
+#warframe-page.wf-tab-simulator>#wf-caps,#warframe-page.wf-tab-simulator>#wf-gate,
+#warframe-page.wf-tab-simulator>#preset-bar-warframes,
+#warframe-page.wf-tab-simulator>#wf-library-status{display:none}
 #wf-library,#comp-library{border:1px solid var(--line);border-radius:12px;margin-top:14px}
-#wf-library[hidden],#comp-library[hidden]{display:none}
+#wf-library[hidden],#comp-library[hidden],#wf-exalted-panel[hidden],#wf-sim-panel[hidden]{display:none}
+#wf-exalted-panel,#wf-sim-panel{margin-top:14px}
+.wf-ex-switch{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.wf-ex-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.wf-ex-head img{width:48px;height:48px;object-fit:contain;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+.wf-ex-head h2{margin:0;font-size:18px}
+.wf-ex-forms{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.wf-sim-loadout{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin-bottom:14px;font-size:13px}
+.wf-sim-loadout .wf-sim-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg)}
+.wf-sim-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 14px;align-items:end}
+.wf-sim-grid label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.wf-sim-grid label.check{flex-direction:row;align-items:center;gap:6px;color:var(--fg);padding:6px 0}
+.wf-sim-grid input,.wf-sim-grid select{padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font-size:13px}
+.wf-sim-apl-code{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--line);font-family:var(--mono,monospace);font-size:12px;white-space:pre-wrap;color:var(--muted)}
+.wf-sim-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.wf-sim-kpi{padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
+.wf-sim-kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+.wf-sim-kpi .v{font-size:20px;font-weight:700;margin-top:4px}
+.wf-sim-kpi .sub{font-size:11px;color:var(--muted);margin-top:2px}
 #wf-module-tabs{margin-top:16px}
 #wf-library .library-toolbar-row>b{font-size:13px}
 #wf-library .library-toolbar-row>a{margin-left:auto;text-decoration:none}

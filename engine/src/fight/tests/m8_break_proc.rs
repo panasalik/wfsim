@@ -368,7 +368,7 @@ fn magnetic_parent_and_electric_child_filter_status_upgrades_independently() {
 
 #[test]
 fn m8_break_uses_the_breaking_weapons_normal_electric_modifiers_and_duration() {
-    for pool in [BrokenPool::Overguard, BrokenPool::Shield] {
+    for pool in [BrokenPool::Overguard, BrokenPool::Shield, BrokenPool::ShieldAndOverguard] {
         let mut q = Probe::new();
         q.body.debuffs.disrupt = vec![6.0; 10];
         q.p.elem_dot_bonus = vec![(DamageType::Electricity, 2.65)];
@@ -381,7 +381,11 @@ fn m8_break_uses_the_breaking_weapons_normal_electric_modifiers_and_duration() {
         assert_eq!(dot.bracket, 2.65);
         assert_eq!(dot.depth, DEPTH_PROC);
         assert_eq!(dot.landing, ProcLanding::default());
-        let max = match pool { BrokenPool::Overguard => q.p.foe.overguard(), BrokenPool::Shield => q.p.foe.max_shield() };
+        let max = match pool {
+            BrokenPool::Overguard => q.p.foe.overguard(),
+            BrokenPool::Shield => q.p.foe.max_shield(),
+            BrokenPool::ShieldAndOverguard => q.p.foe.max_shield() + q.p.foe.overguard(),
+        };
         let source = 0.005 * 10.0 * max;
         let parent_source = source as f32 * (1.0_f32 + 0.6_f32);
         let parent = parent_source as f64 * 1.55;
@@ -680,6 +684,20 @@ fn m8_break_packet_kill_earns_one_kill_and_leaves_no_proc_on_the_fresh_spawn() {
         assert_eq!(q.r.kills, 1);
         assert_eq!(q.arc.states[0].stacks, expected, "{id}");
         assert!(q.body.debuffs.dots.is_empty());
+        assert!(q.body.debuffs.disrupt.is_empty());
+        assert_eq!(q.body.state.generation, 1);
+        let prior_damage = q.r.sources.magnetic_break;
+        for (pool, raw) in [(BrokenPool::Overguard, q.body.state.overguard),
+                            (BrokenPool::Shield, q.body.state.shield)] {
+            let mit = q.body.debuffs.mitigation(0.1, 1.0, 0.0, 1.0);
+            let settled = q.body.state.apply(raw, TypeShares::single(DamageType::Impact), true,
+                0.1, &q.p.foe, false, &mit, 1.0, None);
+            assert!(!settled.killed);
+            assert_eq!(settled.broken, Some(pool));
+            q.break_pool(pool, 0.1);
+            assert!(q.body.debuffs.dots.is_empty());
+            assert_eq!(q.r.sources.magnetic_break, prior_damage);
+        }
         q.tick(1.01);
         assert_eq!(q.r.kills, 1);
     }
@@ -800,4 +818,130 @@ fn eg01_magnetic_break_inherits_latest_magnetic_group_and_reverts_head_landing_o
     rev.tick(3.01);
     assert_eq!(rev.r.kills, 1);
     assert_eq!(rev.arc.states[0].stacks, 1, "reverted HEAD tick kill grants Primary Deadhead");
+}
+
+#[test]
+fn simultaneous_pool_break_combines_sources_before_truncation_and_forces_one_proc() {
+    for stacks in [1, 0] {
+        let mut q = Probe::new();
+        q.p.foe.mode = TargetMode::InstantRespawn;
+        q.p.foe.base_shield = 350.0;
+        q.p.foe.base_overguard = 550.0;
+        q.p.foe.base_health = 1_000_000.0;
+        q.body.state = TargetState::spawn(&q.p.foe, q.p.target_at);
+        assert_eq!((q.body.state.shield, q.body.state.overguard), (350.0, 550.0));
+        q.body.debuffs.disrupt = vec![6.0; stacks];
+        let hit = |q: &mut Probe, now| {
+            let mit = q.body.debuffs.mitigation(now, 1.0, 0.0, 1.0);
+            q.body.state.apply(2000.0, TypeShares::single(DamageType::Impact), true,
+                now, &q.p.foe, false, &mit, 1.0, None)
+        };
+        let settled = hit(&mut q, 0.0);
+        assert!(!settled.killed);
+        assert_eq!((q.body.state.shield, q.body.state.overguard), (0.0, 0.0));
+        q.break_pool(settled.broken.unwrap(), 0.0);
+        // M8: truncate the sum of 1.75 (Shield) and 2.75 (Overguard) once.
+        assert_eq!(q.r.sources.magnetic_break, 4.0 * stacks as f64);
+        assert_eq!(q.body.debuffs.dots.len(), stacks);
+        assert!(hit(&mut q, 0.2).broken.is_none());
+    }
+}
+
+#[test]
+fn blast_detonations_force_electricity_only_on_a_magnetized_neighbours_shield_break() {
+    for stacks in [0, 1] {
+        let mut q = Probe::new();
+        let at = crate::rules::space::Vec2::new(2.0, 0.0);
+        let foe = Foe { base_shield: 1000.0, base_health: 1e6, mode: TargetMode::InstantRespawn, ..Foe::training_dummy() };
+        let mut neighbour = Body { state: TargetState::spawn(&foe, at), debuffs: DebuffState::default(),
+            fallen: false, irradiate: Default::default() };
+        neighbour.debuffs.disrupt = vec![6.0; stacks];
+        q.p.target_at = crate::rules::space::Vec2::ORIGIN;
+        q.p.others.push(crate::formation::FoeSpec { id: "neighbour".into(), params: foe, at, body_parts: mono_body(1.0) });
+        let blast = AreaHit { owner: Seat::WIELDER, damage: 2000.0, radius_m: 5.0,
+            shares: TypeShares::single(DamageType::Blast), linear_falloff: false,
+            blast_xh_bracket: 0.0, corpse_explosion: false };
+        q.body.debuffs.area_hit.extend([blast, blast]);
+        let mut area = AreaProcs::new(crate::rules::space::Neighbours::build(&q.p.body_positions()));
+        let mut bodies = vec![q.body, neighbour];
+        drain_area_procs(&mut q.w, &mut bodies, &q.p, &q.p, &mut area, &mut q.gal, &mut q.arc,
+            &mut q.r, &mut q.rec, 0.0, &mut q.rng);
+        assert_eq!(bodies[1].state.shield, 0.0);
+        assert_eq!(bodies[1].debuffs.live_dot_count(DamageType::Electricity), stacks);
+    }
+}
+
+#[test]
+fn crewman_recharge_matches_native_frame_controls_and_preserves_pool_ownership() {
+    let spec = crate::data::enemies::all().into_iter().find(|e| e.id == "crewman").unwrap();
+    let foe = spec.target_params(1, false, false, TargetMode::InstantRespawn).unwrap();
+    let mut q = Probe::new();
+    q.p.foe = foe.clone();
+    let hit = |q: &mut Probe, at: f64, amount: f64| {
+        let mit = q.body.debuffs.mitigation(at, 1.0, 0.0, 1.0);
+        q.body.state.apply(amount, TypeShares::single(DamageType::Cinematic), false,
+            at, &q.p.foe, false, &mit, 1.0, None)
+    };
+    // Native 60 Hz controls for the 120-shield RifleSpaceman.
+    for (depletion, blocked, expected) in [
+        (60.0, false, [66.0, 82.0, 101.0, 120.0]),
+        (120.0, false, [0.0, 0.0, 14.0, 31.0]),
+        (120.0, true, [0.0, 0.0, 0.0, 14.0]),
+    ] {
+        q.body.state = TargetState::spawn(&foe, q.p.target_at);
+        let shield = q.body.state.shield;
+        q.body.state.finish(&foe, 0.0, 0.0, depletion, 0.0, Default::default());
+        assert_eq!(shield, 120.0);
+        if blocked {
+            let mit = q.body.debuffs.mitigation(0.0, 1.0, 0.0, 1.0);
+            settle_procs(&[DamageType::Magnetic], Seat::WIELDER, 0.0, 0,
+                InstanceScale { native_source: None, native_part: None, mb_live: 0.0,
+                    crit_multiplier: 1.0, part_factor: 1.0, landing: ProcLanding::default(),
+                    attrition: 1.0, xh_bracket: 1.0, status_damage_live: 0.0 },
+                &mut q.body.debuffs, &mut q.gal, &mut q.arc, &mut q.body.state,
+                &q.p, &q.p, &mit, &mut q.r, &mut q.rec, &mut q.rng, &foe, DEPTH_PROC);
+        }
+        for (t, points) in [4.0, 5.0, 6.0, 7.0].into_iter().zip(expected) {
+            assert_eq!(q.body.state.shield_at(&foe, t), points, "t={t}, depleted={depletion}, blocked={blocked}");
+        }
+        assert_eq!(q.body.state.generation, 0);
+    }
+    assert!(hit(&mut q, 7.0, 1e9).killed);
+    assert_eq!(q.body.state.generation, 1);
+    assert_eq!(q.body.state.shield_at(&foe, 7.0), 120.0);
+}
+
+#[test]
+fn shield_recharge_uses_enemy_level_curves_and_the_receivers_own_clock() {
+    let crew = crate::data::enemies::all().into_iter().find(|e| e.id == "crewman").unwrap();
+    for (level, scale) in [(1, 0x3f800000), (50, 0x409d70a4), (76, 0x410decb8),
+        (79, 0x412b0aa5), (80, 0x413191bb), (100, 0x41581698), (250, 0x41ed74ba), (9999, 0x44474489)] {
+        let foe = crew.target_params(level, false, false, TargetMode::InstantRespawn).unwrap();
+        assert_eq!(foe.shield_recharge.unwrap().acceleration_scale.to_bits(), scale, "level {level}");
+    }
+    // FNV-1a of both delay endpoints and the rate curve across the public level range.
+    let mut digest = 0xcbf29ce484222325_u64;
+    for level in 1..=9999 {
+        let p = crew.target_params(level, false, false, TargetMode::InstantRespawn).unwrap().shield_recharge.unwrap();
+        for byte in [p.min_delay, p.max_delay, p.acceleration_scale].into_iter().flat_map(f32::to_le_bytes) {
+            digest = (digest ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    assert_eq!(digest, 0x65de915a9793fb8c);
+    let foe = crew.target_params(100, false, true, TargetMode::InstantRespawn).unwrap();
+    let mut a = TargetState::spawn(&foe, crate::rules::space::Vec2::ORIGIN);
+    let mut b = a.clone();
+    let og = a.overguard;
+    let max = a.max_shield;
+    a.finish(&foe, 0.0, og, max, 0.0, Default::default());
+    b.finish(&foe, 0.0, og, max, 0.0, Default::default());
+    let mut debuffs = DebuffState::default();
+    debuffs.disrupt.push(6.0);
+    a.sync_shield_block(&foe, 0.0, &debuffs);
+    assert_eq!(a.shield_at(&foe, 4.0), 0.0);
+    assert!(b.shield_at(&foe, 4.0) > 0.0);
+    assert_eq!((a.overguard, b.overguard), (0.0, 0.0));
+    for _ in 0..10 { debuffs.apply_cold_to_target(&mut a, &foe, 5.5, 1.0); }
+    assert_eq!(a.shield_at(&foe, 8.0), 0.0);
+    assert!(a.shield_at(&foe, 9.0) > 0.0);
 }
