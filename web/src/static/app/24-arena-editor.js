@@ -161,17 +161,63 @@ function mountArenaCanvas(host, s, en, opts) {
   let snapGrid = false, collide = true;
   const sel = new Set();          // indices into `arenaBodies(s)`
   let space = false, panning = false, dragging = false, marquee = null;
-  let mode = null, last = null, dragFrom = null, painted = null;
+  let mode = null, last = null, dragAnchor = null, dragStart = null, dragBase = null, painted = null;
   const touches = new Map();
   let pinch = null;
 
-  const gridStep = () => (view.k < 9 ? 10 : 2);
+  // THE FLOOR IS LAID OUT IN METRES, so the grid says so: one-metre lines with
+  // a five-metre one every fifth, the unit a fight is placed in and the unit
+  // the distance presets are named in. Zoomed out far enough that a metre is a
+  // few pixels, the pair steps up to five and twenty-five rather than turning
+  // the floor into a solid tone — and SNAPPING FOLLOWS THE FINE LINE, so what
+  // you land on is always a line you can see.
+  const gridUnits = () => (view.k >= 9 ? { fine: 1, major: 5 } : { fine: 5, major: 25 });
+  const gridStep = () => gridUnits().fine;
   const snapTo = (p) => {
     if (!snapGrid) return p;
     const g = gridStep();
     return [Math.round(p[0] / g) * g, Math.round(p[1] / g) * g];
   };
   const bodyAt = (i) => (i === 0 ? s.target_at : (s.formation[i - 1] || {}).at);
+
+  function selectionOrigins() {
+    const origins = new Map();
+    for (const id of sel) {
+      const at = bodyAt(id);
+      if (at) origins.set(id, at.slice());
+    }
+    return origins;
+  }
+
+  function moveSelection(origins, dx, dy) {
+    if (collide && origins.size > 1 && (dx || dy)) {
+      const obstacles = [s.player_at, ...arenaBodies(s).filter((_, i) => !origins.has(i))];
+      const distanceSq = dx * dx + dy * dy;
+      let fraction = 1;
+      for (const from of origins.values()) {
+        for (const obstacle of obstacles) {
+          const x = from[0] - obstacle[0], y = from[1] - obstacle[1];
+          const along = x * dx + y * dy;
+          if (along >= 0) continue;
+          const clearance = x * x + y * y - CONTACT_M * CONTACT_M;
+          const discriminant = along * along - distanceSq * clearance;
+          if (discriminant <= 0) continue;
+          const contact = (-along - Math.sqrt(discriminant)) / distanceSq;
+          fraction = Math.min(fraction, Math.max(0, contact));
+        }
+      }
+      dx *= fraction;
+      dy *= fraction;
+    }
+    for (const [id, from] of origins) {
+      const want = [from[0] + dx, from[1] + dy];
+      const at = collide && origins.size === 1 && (dx || dy) ? arenaSettle(s, want, id) : want;
+      if (!at) return;
+      if (id === 0) s.target_at = at;
+      else s.formation[id - 1].at = at;
+    }
+  }
+
 
   // ---- drawing ----------------------------------------------------------
   const cssv = (n) => getComputedStyle(document.documentElement)
@@ -189,13 +235,12 @@ function mountArenaCanvas(host, s, en, opts) {
   }
 
   function grid() {
-    const step = gridStep();
+    const { fine, major } = gridUnits();
     const [x0, y1] = mt(0, 0), [x1, y0] = mt(W, H);
     ctx.lineWidth = 1;
-    for (let pass = 0; pass < 2; pass++) {
-      const g = pass ? step * 5 : step;
-      if (pass === 0 && view.k * g < 11) continue;
-      ctx.strokeStyle = pass ? cssv("arc-grid2") : cssv("arc-grid");
+    const lines = (g, style) => {
+      if (view.k * g < 6) return;
+      ctx.strokeStyle = style;
       ctx.beginPath();
       for (let x = Math.ceil(x0 / g) * g; x <= x1; x += g) {
         const q = Math.round(px([x, 0])[0]) + 0.5;
@@ -206,7 +251,44 @@ function mountArenaCanvas(host, s, en, opts) {
         ctx.moveTo(0, q); ctx.lineTo(W, q);
       }
       ctx.stroke();
-    }
+    };
+    // THE METRE IS THE FAINT LINE, the five the one you lay a fight out on.
+    // Two theme tokens rather than two invented colours: the palette already
+    // says what a hairline and a readable line are.
+    lines(fine, cssv("line"));
+    lines(major, cssv("muted"));
+  }
+
+  // A BAR IN THE CORNER, so the floor carries a unit before anything stands on
+  // it. The longest round length that fits, never a fraction of one.
+  let scaleNow = { metres: 1, px: 0 };
+  function scaleBar() {
+    const steps = [1, 2, 5, 10, 20, 50, 100];
+    // BOTTOM RIGHT, beside the read-out rather than under the tool column:
+    // the left edge is where the brush and its switches already sit, and a
+    // scale hidden behind a panel is not a scale.
+    const readout = host.querySelector(".arc-read");
+    const reserve = (readout ? readout.getBoundingClientRect().width : 0) + 28;
+    const widest = Math.max(40, Math.min(150, W - reserve - 24));
+    let metres = steps[0];
+    for (const s of steps) if (s * view.k <= widest) metres = s;
+    const len = metres * view.k;
+    const x = Math.max(12, W - reserve - len);
+    const y = H - 14;
+    scaleNow = { metres, px: len, x, y };
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = cssv("text-2");
+    ctx.fillStyle = cssv("text-2");
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 5);
+    ctx.moveTo(x, y); ctx.lineTo(x + len, y);
+    ctx.moveTo(x + len, y - 5); ctx.lineTo(x + len, y + 5);
+    ctx.stroke();
+    ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(metres + " m", x + len, y - 8);
   }
 
   function draw() {
@@ -289,6 +371,7 @@ function mountArenaCanvas(host, s, en, opts) {
       ctx.strokeStyle = cssv("accent"); ctx.lineWidth = 1;
       ctx.setLineDash([4, 3]); ctx.strokeRect(lx + 0.5, ly + 0.5, w, h); ctx.setLineDash([]);
     }
+    scaleBar();
     paintReadout();
     paintInspector();
   }
@@ -629,7 +712,11 @@ function mountArenaCanvas(host, s, en, opts) {
     if (i !== null) {
       if (e.shiftKey) (sel.has(i) ? sel.delete(i) : sel.add(i));
       else if (!sel.has(i)) { sel.clear(); sel.add(i); }
-      mode = "move"; dragging = true; dragFrom = snapTo(p); cursor(); draw();
+      if (!sel.has(i)) { mode = null; cursor(); draw(); return; }
+      mode = "move"; dragging = true;
+      dragAnchor = i; dragStart = p;
+      dragBase = selectionOrigins();
+      cursor(); draw();
       return;
     }
     if (!e.shiftKey) sel.clear();
@@ -654,31 +741,32 @@ function mountArenaCanvas(host, s, en, opts) {
     if (mode === "pan") {
       view.x -= (lx - last[0]) / view.k;
       view.y += (ly - last[1]) / view.k;
-      last = [lx, ly]; draw(); return;
+      last = [lx, ly]; scheduleDraw(); return;
     }
     if (mode === "paint") { placeAt(p); return; }
     if (mode === "erase") { eraseAt(p); return; }
-    if (mode === "aim") { s.aim_at = aimPoint(p); draw(); paintChips(); return; }
+    if (mode === "aim") { s.aim_at = aimPoint(p); scheduleDraw(); paintChips(); return; }
     if (mode === "you") {
       s.player_at = snapTo(p);
       s.target_at = keepApart(s.player_at, s.target_at);
-      draw(); return;
+      scheduleDraw(); return;
     }
     if (mode === "move") {
-      const to = snapTo(p);
-      const dx = to[0] - dragFrom[0], dy = to[1] - dragFrom[1];
-      if (!dx && !dy) return;
-      // EVERY SELECTED BODY MOVES BY ONE DELTA, and each is settled on its own
-      // so the block cannot be pushed through somebody standing outside it.
-      for (const i of sel) {
-        const b = bodyAt(i);
-        if (!b) continue;
-        const want = [b[0] + dx, b[1] + dy];
-        const at = collide ? arenaSettle(s, want, i) : want;
-        if (at === null) continue;
-        if (i === 0) s.target_at = at; else s.formation[i - 1].at = at;
+      const base = dragBase && dragBase.get(dragAnchor);
+      if (!base) return;
+      // SNAP THE BODY, NOT THE FINGER. Quantising the POINTER would move a body
+      // by whole grid steps from wherever it already stood, so one pinned at
+      // (0.1, 0) could never reach an intersection. The grabbed body is placed
+      // on the grid and everything selected follows by that same delta, which
+      // keeps a formation's shape while it lands on the lines.
+      let dx = p[0] - dragStart[0], dy = p[1] - dragStart[1];
+      if (snapGrid && (dx || dy)) {
+        const to = snapTo([base[0] + dx, base[1] + dy]);
+        dx = to[0] - base[0];
+        dy = to[1] - base[1];
       }
-      dragFrom = to; draw(); return;
+      moveSelection(dragBase, dx, dy);
+      scheduleDraw(); return;
     }
     if (mode === "marquee") {
       marquee.b = [lx, ly];
@@ -690,7 +778,7 @@ function mountArenaCanvas(host, s, en, opts) {
       arenaBodies(s).forEach((b, i) => {
         if (b[0] >= lo[0] && b[0] <= hi[0] && b[1] >= lo[1] && b[1] <= hi[1]) sel.add(i);
       });
-      draw();
+      scheduleDraw();
     }
   });
 
@@ -717,7 +805,7 @@ function mountArenaCanvas(host, s, en, opts) {
       if (moved < 4) { sel.clear(); }
       marquee = null;
     }
-    mode = null; panning = false; dragging = false; painted = null;
+    mode = null; panning = false; dragging = false; painted = null; dragBase = null;
     cursor();
     if (wrote) changed(); else draw();
   };
@@ -734,7 +822,7 @@ function mountArenaCanvas(host, s, en, opts) {
     const after = mt(lx, ly);
     view.x += before[0] - after[0];
     view.y += before[1] - after[1];
-    draw();
+    scheduleDraw();
   }, { passive: false });
 
   // KEYS ONLY WHILE THE SCENE HAS FOCUS, so typing a level into the box beside
@@ -764,19 +852,29 @@ function mountArenaCanvas(host, s, en, opts) {
       const d = e.shiftKey ? 1 : 0.1;
       const dx = ((e.key === "ArrowRight") - (e.key === "ArrowLeft")) * d;
       const dy = ((e.key === "ArrowUp") - (e.key === "ArrowDown")) * d;
-      for (const i of sel) {
-        const b = bodyAt(i);
-        if (!b) continue;
-        const at = collide ? arenaSettle(s, [b[0] + dx, b[1] + dy], i) : [b[0] + dx, b[1] + dy];
-        if (at === null) continue;
-        if (i === 0) s.target_at = at; else s.formation[i - 1].at = at;
-      }
+      moveSelection(selectionOrigins(), dx, dy);
       changed(); e.preventDefault();
     }
   });
   wrap.addEventListener("keyup", (e) => {
     if (e.code === "Space") { space = false; cursor(); }
   });
+
+  // ONE PAINT PER FRAME. A pointer produces at most a frame's worth of moves in
+  // a browser, but a script can dispatch a hundred in one task, and a slow
+  // device pays for every one of them — measured at ~1 ms a paint with a full
+  // formation, two hundred synthetic moves block the main thread for a sixth of
+  // a second. The STATE is still written on every event (it is a pure function
+  // of the gesture's start and the current pointer), so coalescing the PAINT
+  // changes nothing the fight sees; only how many times it is drawn.
+  let paintQueued = 0;
+  function scheduleDraw() {
+    if (paintQueued) return;
+    paintQueued = requestAnimationFrame(() => {
+      paintQueued = 0;
+      if (cv.isConnected) draw();
+    });
+  }
 
   // THE SCENE, ADDRESSABLE. A canvas has no per-body element, so anything that
   // needs to point at a body -- a check driving a drag, a caller re-framing the
@@ -792,6 +890,7 @@ function mountArenaCanvas(host, s, en, opts) {
     get sel() { return sel; },
     get snap() { return snapGrid; },
     get collide() { return collide; },
+    get scale() { return scaleNow; },
   };
   // READ-ONLY SAYS SO ON THE HOST, the same class the SVG scene set — it is
   // what tells a reader (and a check) that this copy is a picture rather than

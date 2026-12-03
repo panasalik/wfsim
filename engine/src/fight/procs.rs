@@ -745,7 +745,7 @@ pub(super) fn drain_area_procs(
                     params.overguard_multiplier(),
                     breakdown.as_mut(),
                 );
-                let (eff, killed, _broke) = (settled.effective, settled.killed, settled.broken);
+                let (eff, killed, broke) = (settled.effective, settled.killed, settled.broken);
                 r.sources.add_status(dtype, eff);
                 ledger::settle(
                     r, rec, at_now, hit.owner, j, || dtype, PopKind::BlastArea,
@@ -774,6 +774,12 @@ pub(super) fn drain_area_procs(
                 // the room. Only a formation reaches here, and the single-target
                 // fight returns above.
                 r.note_kills(u32::from(killed), at_now, params.drop_is_in_reach(spec.at));
+                if let Some(pool) = broke.filter(|_| !killed) {
+                    if push_break_proc(dbf, hit.owner, params, at_now, pool, active, fp,
+                        state, gal, arc, r, rec, status_rng, 0.0, j) {
+                        continue;
+                    }
+                }
                 if killed {
                     // A CHAIN, and it needs no arranging: this body's own corpse
                     // explosion is queued here and drained on the next pass, which
@@ -1164,7 +1170,7 @@ pub(super) fn settle_procs(
                 // target (the wiki confirms it is included). The
                 // Cold procs scale with Status Duration.
                 for _ in 0..params.arcane.cold_bursts_on_puncture {
-                    debuffs.apply_cold_proc(at, status_damage, target.overguard > 0.0, caps, foe.cannot_be_frozen);
+                    debuffs.apply_cold_to_target(target, foe, at, status_damage);
                 }
             }
             DamageType::Slash => { push_proc_dot(
@@ -1282,7 +1288,7 @@ pub(super) fn settle_procs(
                 // proc is inert. Frozen lasts 3 s against a 12 s buff, so
                 // getting this wrong never shows as the arcane going dark, only
                 // as it never quite decaying.
-                if debuffs.apply_cold_proc(at, status_damage, target.overguard > 0.0, caps, foe.cannot_be_frozen) {
+                if debuffs.apply_cold_to_target(target, foe, at, status_damage) {
                     arc.bump_trigger(&params.arcane.buffs, ArcTrigger::ColdStatus, at);
                 }
             }
@@ -1293,6 +1299,7 @@ pub(super) fn settle_procs(
                     ten_cap,
                     at,
                 );
+                target.sync_shield_block(foe, at, debuffs);
                 debuffs.last_disrupt_source = Some((group_key(), owner));
             }
             DamageType::Viral => debuffs.push_proc_stack(
