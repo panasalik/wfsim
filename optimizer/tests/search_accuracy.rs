@@ -83,6 +83,8 @@ fn scenario(duration: f64, level: u32) -> Scenario {
             others: Vec::new(),
             // …and the weapon points AT it.
             aim_at: None,
+            // …with nothing built between them.
+            walls: Vec::new(),
         },
         StackPolicy::BaseOnly,
         vec![wfsim_engine::data::arcanes::ArcaneFx::none()],

@@ -115,6 +115,8 @@ fn main() {
             others: Vec::new(),
             // …and the weapon points AT it.
             aim_at: None,
+            // …with nothing built between them.
+            walls: Vec::new(),
         },
         policy: wfsim_engine::model::StackPolicy::Emergent,
     };

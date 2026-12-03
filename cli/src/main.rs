@@ -50,6 +50,8 @@ fn dual_toxocyst_baseline() -> FightParams {
         homing: None,
         projectile_reverse_query: false,
         scene_3d: None,
+        // …and nothing on the floor between them.
+        walls: Vec::new(),
         rebound_blast: None,
         ballistics: None,
         melee_sweep: None,
