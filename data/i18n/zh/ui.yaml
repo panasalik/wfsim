@@ -1262,6 +1262,8 @@ ui:
   "Standard Multi Target · 5x5 at 3 m · Thrax Centurion Lv 500 Archimedea · 180 s · KPM": 标准群体 · 5x5 间隔 3 米 · 凶魂百夫长 500 级 Archimedea · 180 秒 · KPM
   "Standard Multi Target · 5x5 at 3 m · Thrax Centurion Lv 200 SP · 180 s · KPM": 标准群体 · 5x5 间隔 3 米 · 凶魂百夫长 200 级 钢铁之路 · 180 秒 · KPM
   "Headshot %": 爆头率 %
+  "this scene aims by weak-point %, so the floor's headshot % is not used": 这个场景按弱点瞄准，不使用地面的爆头率
+  "no damage got through — a wall between the two, a target that is immune, or a shot that stopped short": 没有造成伤害 — 可能是两者之间有墙、目标免疫，或弹道提前停住
   "Headshots while charging": 攒条时全爆头
   "headshots while charging": 攒条时全爆头
   "while the weapon is in its base form charging the Incarnon gauge, every hit is a headshot; once it transforms, the headshot % beside this applies": "武器处于基础形态、正在攒灵化条时，每次命中都算爆头；变身之后按旁边的爆头率打"

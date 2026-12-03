@@ -171,6 +171,13 @@ function mountArenaCanvas(host, s, en, opts) {
   let selWall = null;
   let wallThickness = 0.5;
   let wallDraft = null;
+  // THE CENTRE-OF-CELL SNAP: a wall snapped by its centre leaves half its
+  // thickness on each side of the line, which is not the same as centring it in
+  // the cell a reader is looking at.
+  let wallCenters = false;
+  // WHERE A PLACE TOOL WOULD PUT THE BODY, and the base a wall drag started
+  // from — a preview is a fact about the next click, not a second state.
+  let hover = null, wallBase = null, wallMoved = false;
   const sel = new Set();          // indices into `arenaBodies(s)`
   let space = false, panning = false, dragging = false, marquee = null;
   let mode = null, last = null, dragAnchor = null, dragStart = null, dragBase = null, painted = null;
@@ -189,6 +196,15 @@ function mountArenaCanvas(host, s, en, opts) {
     if (!snapGrid) return p;
     const g = gridStep();
     return [Math.round(p[0] / g) * g, Math.round(p[1] / g) * g];
+  };
+  // A WALL IS TWO EDGES, so the line is not the only place to snap: with the
+  // centre-of-cell mode on, the wall's CENTRE lands in the middle of a cell and
+  // both sides keep the same room.
+  const wallSnap = (p) => {
+    if (!snapGrid) return p;
+    const g = gridStep();
+    const off = wallCenters ? g / 2 : 0;
+    return [Math.round((p[0] - off) / g) * g + off, Math.round((p[1] - off) / g) * g + off];
   };
   const bodyAt = (i) => (i === 0 ? s.target_at : (s.formation[i - 1] || {}).at);
 
@@ -378,13 +394,9 @@ function mountArenaCanvas(host, s, en, opts) {
       ctx.lineWidth = 1; ctx.strokeStyle = i === selWall ? cssv("accent") : cssv("arc-grid2");
       ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
     }
-    if (wallDraft) {
-      const A = px(wallDraft[0]), B = px(wallDraft[1]);
-      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]);
-      ctx.lineCap = "butt";
-      ctx.lineWidth = Math.max(4, wallThickness * view.k);
-      ctx.strokeStyle = cssv("accent"); ctx.globalAlpha = 0.45; ctx.stroke(); ctx.globalAlpha = 1;
-    }
+    if (wallDraft) drawWallDraft(ctx, px(wallDraft[0]), px(wallDraft[1]), Math.max(4, wallThickness * view.k), wallThickness,
+      Math.hypot(wallDraft[1][0] - wallDraft[0][0], wallDraft[1][1] - wallDraft[0][1]), cssv("accent"), cssv("text-2"));
+    if (tool === "place" && hover) drawPlaceGhost(ctx, px(snapTo(hover)), BODY_R_M * view.k, clearAt(snapTo(hover)), cssv("accent"), cssv("text-2"));
 
     ctx.beginPath(); ctx.arc(you[0], you[1], r, 0, 7);
     ctx.fillStyle = cssv("gold"); ctx.globalAlpha = 0.45; ctx.fill(); ctx.globalAlpha = 1;
@@ -613,7 +625,14 @@ function mountArenaCanvas(host, s, en, opts) {
       // the number the fight charges the shot for getting through it.
       + `<label class="arc-opt" title="${escHtml(tr("how thick a wall the wall tool draws, in metres"))}">${
         escHtml(tr("wall"))}<input type="number" class="arc-wall-t" data-wall-t min="0.05" max="10" step="0.05"
-          value="${wallThickness}"${dis()}></label>`;
+          value="${wallThickness}"${dis()}></label>`
+      // A WALL'S CENTRE, not just its line. With this on, a wall lands in the
+      // middle of a cell, so both sides keep the same room.
+      + (tool === "wall"
+        ? `<button class="arc-opt${wallCenters ? " on" : ""}" data-opt="centers" aria-pressed="${wallCenters}"
+             title="${escHtml(tr("snap a wall's centre to the middle of a cell, not to its line"))}">${
+            escHtml(tr("cell centres"))}</button>`
+        : "");
   }
 
   const changed = () => {
@@ -763,6 +782,7 @@ function mountArenaCanvas(host, s, en, opts) {
     if (!b || b.disabled) return;
     if (b.dataset.opt === "snap") snapGrid = !snapGrid;
     else if (b.dataset.opt === "collide") collide = !collide;
+    else if (b.dataset.opt === "centers") wallCenters = !wallCenters;
     else if (b.dataset.opt === "fit") fit();
     paintRail(); draw();
   });
@@ -817,7 +837,7 @@ function mountArenaCanvas(host, s, en, opts) {
     }
     // A WALL IS DRAWN, not placed: press at one end and release at the other.
     if (tool === "wall") {
-      mode = "wall"; wallDraft = [snapTo(p), snapTo(p)]; draw();
+      mode = "wall"; wallDraft = [wallSnap(p), wallSnap(p)]; draw();
       return;
     }
     // THE ORDER IS WHAT YOU REACH FOR FIRST: a placed aim marker, then an
@@ -841,7 +861,12 @@ function mountArenaCanvas(host, s, en, opts) {
     // picking one is how its length and thickness are read.
     const w = hitWall(p);
     if (w !== null) {
-      sel.clear(); selWall = w; mode = null; draw();
+      sel.clear(); selWall = w;
+      // PICKING A WALL AND DRAGGING IT ARE THE SAME GESTURE: a selected wall
+      // that cannot move is a wall you have to delete and redraw.
+      mode = "wallmove"; wallMoved = false; dragStart = p;
+      wallBase = { a: [...s.walls[w].a], b: [...s.walls[w].b] };
+      cursor(); draw();
       return;
     }
     if (!e.shiftKey) sel.clear();
@@ -861,8 +886,9 @@ function mountArenaCanvas(host, s, en, opts) {
       pinch.d = st.d; pinch.w = mt(st.c[0], st.c[1]);
       draw(); return;
     }
-    if (!mode) return;
     const p = mt(lx, ly);
+    hover = p;
+    if (!mode) { if (tool === "place") scheduleDraw(); return; }
     if (mode === "pan") {
       view.x -= (lx - last[0]) / view.k;
       view.y += (ly - last[1]) / view.k;
@@ -871,7 +897,17 @@ function mountArenaCanvas(host, s, en, opts) {
     if (mode === "paint") { placeAt(p); return; }
     if (mode === "erase") { eraseAt(p); return; }
     if (mode === "aim") { s.aim_at = aimPoint(p); scheduleDraw(); paintChips(); return; }
-    if (mode === "wall") { if (wallDraft) { wallDraft[1] = snapTo(p); scheduleDraw(); } return; }
+    if (mode === "wall") { if (wallDraft) { wallDraft[1] = wallSnap(p); scheduleDraw(); } return; }
+    if (mode === "wallmove") {
+      if (selWall === null || !wallBase) return;
+      const want = wallSnap([wallBase.a[0] + (p[0] - dragStart[0]), wallBase.a[1] + (p[1] - dragStart[1])]);
+      const dx = want[0] - wallBase.a[0], dy = want[1] - wallBase.a[1];
+      if (!dx && !dy) return;
+      wallMoved = true;
+      s.walls[selWall] = { ...s.walls[selWall],
+        a: [wallBase.a[0] + dx, wallBase.a[1] + dy], b: [wallBase.b[0] + dx, wallBase.b[1] + dy] };
+      scheduleDraw(); return;
+    }
     if (mode === "you") {
       s.player_at = snapTo(p);
       s.target_at = keepApart(s.player_at, s.target_at);
@@ -915,6 +951,7 @@ function mountArenaCanvas(host, s, en, opts) {
       if (touches.size === 1) { mode = null; marquee = null; }
     }
     let wrote = mode && mode !== "pan" && mode !== "marquee";
+    if (mode === "wallmove" && !wallMoved) wrote = false;
     // A CLICK ON BARE FLOOR CLEARS THE SELECTION AND NOTHING ELSE. Aiming
     // there — on the reasoning that a body is dragged and a place has nothing
     // to grab — ignores that the aim marker is always on the floor and does
@@ -943,11 +980,13 @@ function mountArenaCanvas(host, s, en, opts) {
       }
     }
     mode = null; panning = false; dragging = false; painted = null; dragBase = null;
+    wallBase = null; wallMoved = false;
     cursor();
     if (wrote) changed(); else draw();
   };
   cv.addEventListener("pointerup", end);
   cv.addEventListener("pointercancel", end);
+  cv.addEventListener("pointerleave", () => { hover = null; if (tool === "place") draw(); });
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
 
   cv.addEventListener("wheel", (e) => {

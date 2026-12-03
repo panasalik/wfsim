@@ -413,6 +413,12 @@ function renderWholeFight() {
         + `<span class="wf-val">${val}</span>`
 
         + (f ? `<span class="wf-why">${escHtml(tr(f.why))}</span>` : "")
+        // THE SCENE OWNS AIM. On a scene fight the reticle is placed by
+        // `weakpoint_aim_pct` and this axis still holds its floor value, so the
+        // row says which one the run reads rather than looking editable.
+        + (a.id === "headshot_pct" && sim.scene_3d
+            ? `<span class="wf-why">${escHtml(tr("this scene aims by weak-point %, so the floor's headshot % is not used"))}</span>`
+            : "")
         + `</div>`;
     }).join("");
     return `<div class="wf-group"><div class="wf-g-h">${escHtml(label)}</div>${rows}</div>`;

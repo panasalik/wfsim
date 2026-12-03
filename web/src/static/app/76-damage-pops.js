@@ -731,6 +731,9 @@ function renderResults(r, testedAt, build, context) {
       ${calculationRecordHtml(context.id ? context : { at: testedAt, engine: r.computation?.engine, computation: r.computation })}
       ${zone(1, tr("The result"), tr("this build's output in this fight"), `
         <div class="hero"><div><div class="hero-label">${escHtml(trF("Average of {runs} runs", { runs: n0(r.runs) }))}</div><div class="hero-num">${heroNum}<span class="hero-unit">${heroUnit}</span></div><div class="hero-sub">${heroSub}</div>${testedAt ? `<div class="hero-tested">${tr("last tested")} ${new Date(testedAt).toLocaleString()}</div>` : ""}</div></div>
+        ${r.dps === 0 && (r.shots || 0) > 0
+          ? `<p class="sim-hint">${escHtml(tr("no damage got through — a wall between the two, a target that is immune, or a shot that stopped short"))}</p>`
+          : ""}
         <div class="row-label">${escHtml(trF("averaged over {runs} fights", { runs: n0(r.runs) }))} <span class="who-tag">${escHtml(tr("whole fight"))}</span></div>
         <div class="kpi-row">${kpis}</div>
         ${speedMarkup(r)}`)}
