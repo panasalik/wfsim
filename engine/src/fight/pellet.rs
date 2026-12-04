@@ -1003,10 +1003,23 @@ pub(super) fn settle_pellet(
         .and_then(|b| active.projectile_speed_mps.map(|v| v * f64::from(b.max_life_seconds)))
         .unwrap_or(active.range_m);
     let in_range = m3d_sweep.is_some() || contact || gap_m <= effective_range_m;
-    let pellet_lands = if let Some(m) = m3d_sweep {
-        !m.hits.is_empty()
+    // A WALL THE ROUND CANNOT GET THROUGH stops it before the aimed body, and
+    // `struck` is the engagement's own answer to what the line reaches: it is
+    // built from the wall-aware walk, so the body behind a wall that stopped
+    // the round is not in it. Nothing here re-derives the geometry.
+    let blocked_by_wall = if m3d_sweep.is_some() {
+        // A SCENE HAS ITS OWN AIM MODEL, so the wall is asked only whether it
+        // is in front of the place the shot is pointed at; the hit that gets
+        // past it is still the scene's.
+        params.wall_blocks_target(pierce_live_m)
     } else {
-        spatial.is_some() || contact || (aim_offset <= crate::rules::space::BODY_RADIUS_M && in_range && !round_aim.lock_miss)
+        !struck.contains(&0)
+    };
+    let pellet_lands = if let Some(m) = m3d_sweep {
+        !m.hits.is_empty() && !blocked_by_wall
+    } else {
+        !blocked_by_wall
+            && (spatial.is_some() || contact || (aim_offset <= crate::rules::space::BODY_RADIUS_M && in_range && !round_aim.lock_miss))
     };
     // WHERE THE ROUND WENT OFF — ONE EPICENTRE FOR THE WHOLE
     // EXPLOSION.
@@ -1047,6 +1060,16 @@ pub(super) fn settle_pellet(
             }
         }
     };
+    // A ROUND STOPPED BY A WALL GOES OFF ON IT. The miss geometry above is the
+    // ray's closest point to the target, which for a blocked shot is the body
+    // behind the wall — the one place the blast must not be centred.
+    let det = if blocked_by_wall {
+        params
+            .wall_stop(pierce_live_m)
+            .map_or(det, |at| crate::rules::space::Detonation { at, height_m: 0.0 })
+    } else {
+        det
+    };
     if pellet_lands {
         *landed_this_shot = true;
     }
@@ -1075,6 +1098,10 @@ pub(super) fn settle_pellet(
             // either. Both facts are the same sentence to a reader.
             rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
                 reason: "out of the weapon's range",
+            });
+        } else if blocked_by_wall {
+            rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
+                reason: "a wall is in the way",
             });
         } else if !pellet_lands {
             rec.push(t, Some(body_index as u16), crate::record::Kind::Miss {
@@ -1221,11 +1248,12 @@ pub(super) fn settle_pellet(
         Some(r) if pellet_lands && r.blast_kind == crate::model::BlastKind::Terminal => {
             let aim = params.aim_point();
             crate::rules::space::Detonation {
-                at: crate::rules::space::dissipation_point(
+                at: crate::rules::space::dissipation_point_with_walls(
                     det.at,
                     crate::rules::space::muzzle(params.player_at, aim),
                     aim,
                     body_at,
+                    &params.walls,
                     // …WITH WHAT A LIVE GRANT ADDS, the line `land_the_shot`
                     // walked for this shot's `struck`.
                     params.pierce_with(pierce_live_m),
@@ -1262,7 +1290,9 @@ pub(super) fn settle_pellet(
         .filter(|b| active.orb.is_none() && b.explode_on_expiry && !b.explode_on_impact && b.max_life_seconds > 0.0)
         .and_then(|b| active.projectile_speed_mps.map(|v| v * f64::from(b.max_life_seconds)));
     let det = match (expiry_only_fuse_m, spatial) {
-        (Some(fuse_m), None) if !pellet_lands => {
+        // A BLOCKED ROUND IS NOT IN FLIGHT PAST THE WALL: its fuse point is
+        // the wall's face, not a spot along the aim line behind it.
+        (Some(fuse_m), None) if !pellet_lands && !blocked_by_wall => {
             let aim = params.aim_point();
             let muz = crate::rules::space::muzzle(params.player_at, aim);
             crate::rules::space::Detonation {

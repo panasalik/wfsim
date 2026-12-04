@@ -442,3 +442,34 @@ function arenaSettle(s, at, skip) {
 /// A MOUSE IS UNAFFECTED: it has no scroll to lose, so it drags either way.
 let arenaTouchDrag = false;
 
+
+// ---- what a gesture is about to place -------------------------------------
+//
+// A PREVIEW IS A FACT ABOUT THE NEXT CLICK: the wall's footprint at the
+// thickness the request will charge, and a body at the engine's own radius.
+// They take the canvas and the colours rather than reading the editor's scope.
+
+function drawWallDraft(ctx, a, b, widthPx, thickness, lengthM, accent, text) {
+  ctx.lineCap = "butt";
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  ctx.lineWidth = widthPx; ctx.strokeStyle = accent; ctx.globalAlpha = 0.45; ctx.stroke();
+  ctx.globalAlpha = 1;
+  const nx = -(b[1] - a[1]), ny = b[0] - a[0], n = Math.hypot(nx, ny) || 1;
+  const ux = (nx / n) * (widthPx / 2), uy = (ny / n) * (widthPx / 2);
+  ctx.beginPath();
+  ctx.moveTo(a[0] + ux, a[1] + uy); ctx.lineTo(b[0] + ux, b[1] + uy);
+  ctx.lineTo(b[0] - ux, b[1] - uy); ctx.lineTo(a[0] - ux, a[1] - uy); ctx.closePath();
+  ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = accent; ctx.stroke(); ctx.setLineDash([]);
+  ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "bottom"; ctx.fillStyle = text;
+  ctx.fillText(lengthM.toFixed(2) + " m x " + thickness.toFixed(2) + " m",
+    (a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - widthPx / 2 - 8);
+}
+
+function drawPlaceGhost(ctx, at, radiusPx, legal, accent, muted) {
+  ctx.beginPath(); ctx.arc(at[0], at[1], radiusPx, 0, 7);
+  ctx.fillStyle = accent; ctx.globalAlpha = legal ? 0.22 : 0.08; ctx.fill();
+  ctx.globalAlpha = 1; ctx.setLineDash(legal ? [] : [4, 3]);
+  ctx.lineWidth = 1.5; ctx.strokeStyle = legal ? accent : muted; ctx.stroke();
+  ctx.setLineDash([]);
+}

@@ -1027,24 +1027,82 @@ impl FightParams {
     /// one does.
     pub fn struck_bodies_with(&self, extra_m: f64) -> Vec<usize> {
         let pierce = self.pierce_with(extra_m);
-        if !pierce.passes_a_body() || self.others.is_empty() {
+        // NO PUNCH THROUGH AND NO GEOMETRY BETWEEN THEM: exactly the one body
+        // this engine has always fired at.
+        if (!pierce.passes_a_body() || self.others.is_empty()) && self.walls.is_empty() {
             return vec![0];
         }
         let aim = self.aim_point();
         let muzzle = crate::rules::space::muzzle(self.player_at, aim);
-        let mut bodies = Vec::with_capacity(self.others.len() + 1);
-        bodies.push(self.target_at);
-        bodies.extend(self.others.iter().map(|f| f.at));
+        let bodies = self.body_positions();
         let dir = crate::rules::space::Vec2::new(aim.x - muzzle.x, aim.y - muzzle.y);
-        let hit = crate::rules::space::struck_along(
-            muzzle, dir, &bodies, pierce, self.projectile_width_m,
+        let walk = crate::rules::space::traverse_with_walls(
+            muzzle, dir, &bodies, &self.walls, pierce, self.projectile_width_m,
         );
+        // A WALL THAT STOPPED THE ROUND TAKES THE BODIES BEHIND IT OUT OF
+        // REACH — including the one the shot was aimed at. That is the whole
+        // point of drawing one, so it cannot fall back to the target below.
+        if walk.stopped_at_wall.is_some() {
+            return walk.struck;
+        }
         // THE AIMED BODY IS STRUCK BY DEFINITION. The ray is cast at the aim
         // point, and `webapi` has already resolved which body that is — so a
         // walk that somehow disagrees (an aim point past everything, a body
         // moved onto the line behind it) must not silently drop the target the
         // rest of the engagement is scored against.
-        if hit.first() == Some(&0) { hit } else { vec![0] }
+        if walk.struck.first() == Some(&0) { walk.struck } else { vec![0] }
+    }
+
+    /// WHERE THE SHOT MEETS THE WALL IT CANNOT GET THROUGH, on the floor —
+    /// `None` when no wall is in the way. This is the impact point an
+    /// explosive detonates at: a round stopped by a wall goes off ON the wall,
+    /// not somewhere past it.
+    pub fn wall_stop(&self, extra_m: f64) -> Option<crate::rules::space::Vec2> {
+        self.wall_stop_m(extra_m).map(|(_, at)| at)
+    }
+
+    /// …AND WHETHER THAT WALL IS BEFORE THE PLACE THE SHOT IS POINTED AT. A
+    /// barrier past the aim point is behind the shot's business: the round has
+    /// already done what it was asked.
+    pub fn wall_blocks_target(&self, extra_m: f64) -> bool {
+        let Some((d, _)) = self.wall_stop_m(extra_m) else {
+            return false;
+        };
+        let aim = self.aim_point();
+        let muzzle = crate::rules::space::muzzle(self.player_at, aim);
+        let reach = crate::rules::math::Portable::hypot_portable(
+            aim.x - muzzle.x,
+            aim.y - muzzle.y,
+        );
+        d + 1e-9 < reach
+    }
+
+    /// The wall's entry as a distance along the aim ray, and its point on the
+    /// floor. `None` when the round reaches everything it is pointed at.
+    fn wall_stop_m(&self, extra_m: f64) -> Option<(f64, crate::rules::space::Vec2)> {
+        if self.walls.is_empty() {
+            return None;
+        }
+        let aim = self.aim_point();
+        let muzzle = crate::rules::space::muzzle(self.player_at, aim);
+        let bodies = self.body_positions();
+        let (dx, dy) = (aim.x - muzzle.x, aim.y - muzzle.y);
+        let len = crate::rules::math::Portable::hypot_portable(dx, dy).max(1e-12);
+        let walk = crate::rules::space::traverse_with_walls(
+            muzzle,
+            crate::rules::space::Vec2::new(dx, dy),
+            &bodies,
+            &self.walls,
+            self.pierce_with(extra_m),
+            self.projectile_width_m,
+        );
+        match (walk.stopped_at_wall, walk.wall_at_m) {
+            (Some(_), Some(d)) => Some((
+                d,
+                crate::rules::space::Vec2::new(muzzle.x + dx / len * d, muzzle.y + dy / len * d),
+            )),
+            _ => None,
+        }
     }
 
     /// WHO A MELEE SWING REACHES, nearest first, the aimed body always first.
@@ -1140,10 +1198,11 @@ impl FightParams {
         let aim = self.aim_point();
         let muzzle = crate::rules::space::muzzle(self.player_at, aim);
         let bodies = self.body_positions();
-        let walk = crate::rules::space::traverse(
+        let walk = crate::rules::space::traverse_with_walls(
             muzzle,
             crate::rules::space::Vec2::new(aim.x - muzzle.x, aim.y - muzzle.y),
             &bodies,
+            &self.walls,
             self.pierce(),
             self.projectile_width_m,
         );
@@ -1285,6 +1344,7 @@ impl FightParams {
             player_at,
             target_at,
             mut others,
+            walls,
             aim_at,
         } = arena.clone();
         let squad = tenno.squad(panel.class);
@@ -1403,6 +1463,7 @@ impl FightParams {
             // fight's, which is what makes the optimizer search the same
             // formation the replay will run.
             others,
+            walls,
             aim_at,
             // The beam's own geometry, when the resolved panel has one — the
             // damage radius here is already the MODDED value, so Firestorm has

@@ -7,7 +7,7 @@ use wfsim_engine::target::TargetMode;
 use crate::weapon_options::board_assembly_of;
 use crate::tenno::wielder_build_of;
 use crate::registry::enemies;
-use crate::request::{get_str, get_u32};
+use crate::request::{err_json, get_str, get_u32};
 
 /// The stat shape. Library intake pairs and sorts any submitted rolls with it.
 pub(crate) fn riven_shape_from(v: &Value) -> Option<wfsim_engine::build::rivens::RivenShape> {
@@ -174,11 +174,28 @@ pub fn targets_json(v: &Value) -> Value {
         Ok(e) => e,
         Err(e) => return e,
     };
-    let rows: Vec<Value> = enemies()
+    // …AND THE ONES THE REQUEST BROUGHT WITH IT. A custom target is the same
+    // spec a published unit is, so its row is the same row — without this the
+    // page has never heard of its pools and prints the base-level numbers under
+    // a fight at 9999.
+    let mut specs = enemies();
+    match crate::fight::custom_enemies(v) {
+        Ok(extra) => specs.extend(extra),
+        Err(e) => return err_json(e),
+    }
+    // …AND THE AIMED UNIT'S OWN VARIANT ANSWER, because that is a property of
+    // the FIGHT: unticking Eximus has to change the pools shown for the body
+    // being shot, not just the label beside them.
+    let aimed = v.get("enemy").and_then(Value::as_str).unwrap_or("");
+    let aimed_eximus = v.get("eximus").and_then(Value::as_bool);
+    let rows: Vec<Value> = specs
         .iter()
         .map(|e| {
-            // The unit's own default, the one `parse_fight` would pick.
-            let eximus = e.can_be_eximus;
+            let eximus = if e.id == aimed {
+                aimed_eximus.unwrap_or(e.can_be_eximus)
+            } else {
+                e.can_be_eximus
+            };
             match e.target_params(level, steel_path, eximus, TargetMode::InstantRespawn) {
                 Ok(mut t) => {
                     t.base_health *= e.squad_health_multiplier(squad_size);

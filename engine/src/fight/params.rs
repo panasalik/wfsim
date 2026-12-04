@@ -838,6 +838,9 @@ pub struct FightParams {
     /// for every fight this engine has run, and nothing below reads it when it
     /// is.
     pub others: Vec<crate::formation::FoeSpec>,
+    /// THE FLOOR'S WALLS — see [`crate::arena::Arena::walls`]. Geometry the
+    /// shot meets and cannot damage, spent from the punch-through budget.
+    pub walls: Vec<crate::rules::space::Wall>,
     /// WHERE THE WEAPON POINTS — see [`crate::arena::Arena::aim_at`]. `None`
     /// is "at the target", and every fight this engine ran before a formation
     /// existed is that.

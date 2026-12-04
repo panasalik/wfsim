@@ -1,5 +1,11 @@
 // The expanded editor moves the target container, so field bindings and redraws stay live.
 let arenaEditorWindow = null;
+// A WALL'S THICKNESS AND COUNT, matching the engine's own numbers: the default
+// a wall is drawn at, and how many a floor may hold (`engine::arena::MAX_WALLS`).
+const ARENA_WALL_T = 0.5;
+// FROM THE ENGINE, never a copy of it (`arena::MAX_WALLS`, served at
+// `/api/meta.max_walls`); the fallback is only for a meta that failed to load.
+const ARENA_MAX_WALLS = () => (META && META.max_walls) || 32;
 function closeArenaEditor(restoreFocus = true) {
   const current = arenaEditorWindow;
   if (!current) return;
@@ -159,6 +165,19 @@ function mountArenaCanvas(host, s, en, opts) {
 
   let tool = "select";
   let snapGrid = false, collide = true;
+  // THE WALL THE SELECT TOOL LAST PICKED, and the thickness the wall tool
+  // draws at. A wall is not a body: it has no health, no unit and no place in
+  // the roll call, so it is selected and deleted on its own.
+  let selWall = null;
+  let wallThickness = 0.5;
+  let wallDraft = null;
+  // THE CENTRE-OF-CELL SNAP: a wall snapped by its centre leaves half its
+  // thickness on each side of the line, which is not the same as centring it in
+  // the cell a reader is looking at.
+  let wallCenters = false;
+  // WHERE A PLACE TOOL WOULD PUT THE BODY, and the base a wall drag started
+  // from — a preview is a fact about the next click, not a second state.
+  let hover = null, wallBase = null, wallMoved = false;
   const sel = new Set();          // indices into `arenaBodies(s)`
   let space = false, panning = false, dragging = false, marquee = null;
   let mode = null, last = null, dragAnchor = null, dragStart = null, dragBase = null, painted = null;
@@ -177,6 +196,15 @@ function mountArenaCanvas(host, s, en, opts) {
     if (!snapGrid) return p;
     const g = gridStep();
     return [Math.round(p[0] / g) * g, Math.round(p[1] / g) * g];
+  };
+  // A WALL IS TWO EDGES, so the line is not the only place to snap: with the
+  // centre-of-cell mode on, the wall's CENTRE lands in the middle of a cell and
+  // both sides keep the same room.
+  const wallSnap = (p) => {
+    if (!snapGrid) return p;
+    const g = gridStep();
+    const off = wallCenters ? g / 2 : 0;
+    return [Math.round((p[0] - off) / g) * g + off, Math.round((p[1] - off) / g) * g + off];
   };
   const bodyAt = (i) => (i === 0 ? s.target_at : (s.formation[i - 1] || {}).at);
 
@@ -224,7 +252,8 @@ function mountArenaCanvas(host, s, en, opts) {
     .getPropertyValue("--" + n).trim() || "#888";
 
   function fit() {
-    const pts = [...arenaBodies(s), s.player_at, arenaAim(s)];
+    const pts = [...arenaBodies(s), s.player_at, arenaAim(s),
+      ...(s.walls || []).flatMap((w) => (w && w.a && w.b ? [w.a, w.b] : []))];
     const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
     const pad = 2;
     const w = Math.max(Math.max(...xs) - Math.min(...xs) + pad * 2, 6);
@@ -345,6 +374,30 @@ function mountArenaCanvas(host, s, en, opts) {
       }
     }
 
+    // THE WALLS. Drawn UNDER the bodies and at their own thickness, because
+    // what a shot has to get through is the whole of what this control is for:
+    // a picture that drew a hairline for a 2 m wall would promise the opposite.
+    const wallWorld = (w) => (w.thickness_m || ARENA_WALL_T);
+    for (let i = 0; i < (s.walls || []).length; i++) {
+      const w = s.walls[i];
+      if (!w || !w.a || !w.b) continue;
+      const A = px(w.a), B = px(w.b);
+      ctx.lineCap = "butt";
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]);
+      ctx.lineWidth = Math.max(4, wallWorld(w) * view.k);
+      ctx.strokeStyle = i === selWall ? cssv("accent") : cssv("text-2");
+      ctx.globalAlpha = i === selWall ? 1 : 0.85;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // A FLOOR-LEVEL EDGE so a thin wall on a zoomed-out floor still reads.
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]);
+      ctx.lineWidth = 1; ctx.strokeStyle = i === selWall ? cssv("accent") : cssv("arc-grid2");
+      ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (wallDraft) drawWallDraft(ctx, px(wallDraft[0]), px(wallDraft[1]), Math.max(4, wallThickness * view.k), wallThickness,
+      Math.hypot(wallDraft[1][0] - wallDraft[0][0], wallDraft[1][1] - wallDraft[0][1]), cssv("accent"), cssv("text-2"));
+    if (tool === "place" && hover) drawPlaceGhost(ctx, px(snapTo(hover)), BODY_R_M * view.k, clearAt(snapTo(hover)), cssv("accent"), cssv("text-2"));
+
     ctx.beginPath(); ctx.arc(you[0], you[1], r, 0, 7);
     ctx.fillStyle = cssv("gold"); ctx.globalAlpha = 0.45; ctx.fill(); ctx.globalAlpha = 1;
     ctx.lineWidth = 2; ctx.strokeStyle = cssv("gold"); ctx.stroke();
@@ -389,6 +442,23 @@ function mountArenaCanvas(host, s, en, opts) {
       : (s.formation[i - 1] || {}).id || "e" + (i + 1));
     const row = (k, v) => `<div class="ai-row"><span>${escHtml(k)}</span>`
       + `<span class="num">${escHtml(String(v))}</span></div>`;
+    // A WALL, WHEN ONE IS PICKED. It has no health and no unit, so the whole
+    // panel is its geometry: how long it is and what a shot has to get through.
+    if (selWall !== null) {
+      const w = (s.walls || [])[selWall];
+      if (!w) { selWall = null; }
+      else {
+        const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
+        insp.innerHTML = `<p class="ai-h">${escHtml(tr("wall"))}</p>`
+          + row(tr("length"), `${len.toFixed(2)} m`)
+          + row(tr("thickness"), `${(w.thickness_m || ARENA_WALL_T).toFixed(2)} m`)
+          + row(tr("from you"), `${Math.max(0, Math.hypot(
+            (w.a[0] + w.b[0]) / 2 - s.player_at[0], (w.a[1] + w.b[1]) / 2 - s.player_at[1])).toFixed(2)} m`)
+          + `<p class="ai-hint">${escHtml(tr("Delete removes it"))}</p>`;
+        return;
+      }
+    }
+
     const gapTo = (b) => Math.max(0,
       Math.hypot(b[0] - s.player_at[0], b[1] - s.player_at[1]) - (s.scene_3d ? 0 : CONTACT_M)).toFixed(2) + " m";
 
@@ -527,6 +597,10 @@ function mountArenaCanvas(host, s, en, opts) {
     // because by then it is a thing of its own standing on the floor.
     ["aim", "A", tr("Aim"),
       '<circle cx="11" cy="11" r="6.2"/><path d="M11 1.6v3.4M11 17v3.4M1.6 11H5m12 0h3.4"/>'],
+    // A WALL IS PART OF THE FLOOR, not a body: it is what a shot with too
+    // little punch through stops in, and the whole reason to draw one.
+    ["wall", "W", tr("Wall"),
+      '<path d="M3 16.5h16"/><path d="M3 12.5h16"/><path d="M5.5 8.2v-3M11 8.2v-3M16.5 8.2v-3"/>'],
     ["erase", "E", tr("Erase"),
       '<path d="M6.5 16.5h9"/><path d="M4.6 12.4l5.4-5.4a2 2 0 012.8 0l2.6 2.6a2 2 0 010 2.8l-3.6 3.6H7.4z"/>'],
     ["hand", "H", tr("Pan"),
@@ -546,7 +620,19 @@ function mountArenaCanvas(host, s, en, opts) {
          title="${escHtml(tr("keep two bodies out of the same ground - the engine's own contact rule"))}">${
         escHtml(tr("collide"))}</button>`
       + `<button class="arc-opt" data-opt="fit" title="${escHtml(tr("frame everything"))}">${
-        escHtml(tr("fit"))}</button>`;
+        escHtml(tr("fit"))}</button>`
+      // THE WALL BRUSH'S ONE KNOB. What a new wall is drawn at, in metres —
+      // the number the fight charges the shot for getting through it.
+      + `<label class="arc-opt" title="${escHtml(tr("how thick a wall the wall tool draws, in metres"))}">${
+        escHtml(tr("wall"))}<input type="number" class="arc-wall-t" data-wall-t min="0.05" max="10" step="0.05"
+          value="${wallThickness}"${dis()}></label>`
+      // A WALL'S CENTRE, not just its line. With this on, a wall lands in the
+      // middle of a cell, so both sides keep the same room.
+      + (tool === "wall"
+        ? `<button class="arc-opt${wallCenters ? " on" : ""}" data-opt="centers" aria-pressed="${wallCenters}"
+             title="${escHtml(tr("snap a wall's centre to the middle of a cell, not to its line"))}">${
+            escHtml(tr("cell centres"))}</button>`
+        : "");
   }
 
   const changed = () => {
@@ -568,6 +654,17 @@ function mountArenaCanvas(host, s, en, opts) {
   }
   function eraseAt(p) {
     const i = hitBody(p);
+    // A WALL FIRST WHEN NOBODY IS UNDER THE POINTER: the two are different
+    // things and a body standing against a wall must still be the one erased.
+    if (i === null) {
+      const w = hitWall(p);
+      if (w !== null) {
+        s.walls.splice(w, 1);
+        if (selWall !== null && selWall >= w) selWall = selWall > w ? selWall - 1 : null;
+        changed();
+        return;
+      }
+    }
     // THE TARGET IS NOT ERASABLE. It is the body the fight is scored against
     // and `arenaBodies` reads it from `target_at` — deleting it would be
     // deleting the fight, which is what "one enemy" is for in the other
@@ -616,6 +713,33 @@ function mountArenaCanvas(host, s, en, opts) {
     const a = s.aim_at;
     return Math.hypot(a[0] - p[0], a[1] - p[1]) <= grab();
   };
+  // A WALL IS A SEGMENT, so the distance that decides a grab is point-to-
+  // segment — the same "how close counts as on it" slop a body gets, but never
+  // less than half the wall's own drawn width.
+  function wallDistance(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
+    return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dy * t));
+  }
+  function hitWall(p) {
+    const walls = s.walls || [];
+    let best = null, bd = Infinity;
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (!w || !w.a || !w.b) continue;
+      const d = wallDistance(p, w.a, w.b);
+      const r = Math.max((w.thickness_m || ARENA_WALL_T) / 2, grab());
+      if (d <= r && d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+  function addWall(a, b) {
+    if (!s.walls) s.walls = [];
+    if (s.walls.length >= ARENA_MAX_WALLS()) return null;
+    s.walls.push({ a: [a[0], a[1]], b: [b[0], b[1]], thickness_m: wallThickness });
+    return s.walls.length - 1;
+  }
 
   // ---- sizing -----------------------------------------------------------
   const dpr = () => Math.min(window.devicePixelRatio || 1, 2);
@@ -646,11 +770,19 @@ function mountArenaCanvas(host, s, en, opts) {
     if (!b || b.disabled) return;
     tool = b.dataset.tool; paintRail(); cursor();
   });
+  optbox.addEventListener("change", (e) => {
+    const el = e.target.closest("[data-wall-t]");
+    if (!el) return;
+    const v = Number(el.value);
+    if (Number.isFinite(v) && v >= 0.05 && v <= 10) { wallThickness = v; draw(); }
+    el.value = String(wallThickness);
+  });
   optbox.addEventListener("click", (e) => {
     const b = e.target.closest("[data-opt]");
     if (!b || b.disabled) return;
     if (b.dataset.opt === "snap") snapGrid = !snapGrid;
     else if (b.dataset.opt === "collide") collide = !collide;
+    else if (b.dataset.opt === "centers") wallCenters = !wallCenters;
     else if (b.dataset.opt === "fit") fit();
     paintRail(); draw();
   });
@@ -703,6 +835,11 @@ function mountArenaCanvas(host, s, en, opts) {
       mode = "aim"; s.aim_at = aimPoint(p); draw(); paintChips();
       return;
     }
+    // A WALL IS DRAWN, not placed: press at one end and release at the other.
+    if (tool === "wall") {
+      mode = "wall"; wallDraft = [wallSnap(p), wallSnap(p)]; draw();
+      return;
+    }
     // THE ORDER IS WHAT YOU REACH FOR FIRST: a placed aim marker, then an
     // ENEMY, then yourself. The enemy before the player, because at contact
     // they are one grab apart and the enemy is what a formation is made of.
@@ -710,12 +847,25 @@ function mountArenaCanvas(host, s, en, opts) {
     const i = hitBody(p);
     if (i === null && hitYou(p)) { mode = "you"; return; }
     if (i !== null) {
+      selWall = null;
       if (e.shiftKey) (sel.has(i) ? sel.delete(i) : sel.add(i));
       else if (!sel.has(i)) { sel.clear(); sel.add(i); }
       if (!sel.has(i)) { mode = null; cursor(); draw(); return; }
       mode = "move"; dragging = true;
       dragAnchor = i; dragStart = p;
       dragBase = selectionOrigins();
+      cursor(); draw();
+      return;
+    }
+    // …THEN A WALL: it is a thing on the floor you can pick and delete, and
+    // picking one is how its length and thickness are read.
+    const w = hitWall(p);
+    if (w !== null) {
+      sel.clear(); selWall = w;
+      // PICKING A WALL AND DRAGGING IT ARE THE SAME GESTURE: a selected wall
+      // that cannot move is a wall you have to delete and redraw.
+      mode = "wallmove"; wallMoved = false; dragStart = p;
+      wallBase = { a: [...s.walls[w].a], b: [...s.walls[w].b] };
       cursor(); draw();
       return;
     }
@@ -736,8 +886,9 @@ function mountArenaCanvas(host, s, en, opts) {
       pinch.d = st.d; pinch.w = mt(st.c[0], st.c[1]);
       draw(); return;
     }
-    if (!mode) return;
     const p = mt(lx, ly);
+    hover = p;
+    if (!mode) { if (tool === "place") scheduleDraw(); return; }
     if (mode === "pan") {
       view.x -= (lx - last[0]) / view.k;
       view.y += (ly - last[1]) / view.k;
@@ -746,6 +897,17 @@ function mountArenaCanvas(host, s, en, opts) {
     if (mode === "paint") { placeAt(p); return; }
     if (mode === "erase") { eraseAt(p); return; }
     if (mode === "aim") { s.aim_at = aimPoint(p); scheduleDraw(); paintChips(); return; }
+    if (mode === "wall") { if (wallDraft) { wallDraft[1] = wallSnap(p); scheduleDraw(); } return; }
+    if (mode === "wallmove") {
+      if (selWall === null || !wallBase) return;
+      const want = wallSnap([wallBase.a[0] + (p[0] - dragStart[0]), wallBase.a[1] + (p[1] - dragStart[1])]);
+      const dx = want[0] - wallBase.a[0], dy = want[1] - wallBase.a[1];
+      if (!dx && !dy) return;
+      wallMoved = true;
+      s.walls[selWall] = { ...s.walls[selWall],
+        a: [wallBase.a[0] + dx, wallBase.a[1] + dy], b: [wallBase.b[0] + dx, wallBase.b[1] + dy] };
+      scheduleDraw(); return;
+    }
     if (mode === "you") {
       s.player_at = snapTo(p);
       s.target_at = keepApart(s.player_at, s.target_at);
@@ -789,6 +951,7 @@ function mountArenaCanvas(host, s, en, opts) {
       if (touches.size === 1) { mode = null; marquee = null; }
     }
     let wrote = mode && mode !== "pan" && mode !== "marquee";
+    if (mode === "wallmove" && !wallMoved) wrote = false;
     // A CLICK ON BARE FLOOR CLEARS THE SELECTION AND NOTHING ELSE. Aiming
     // there — on the reasoning that a body is dragged and a place has nothing
     // to grab — ignores that the aim marker is always on the floor and does
@@ -805,12 +968,25 @@ function mountArenaCanvas(host, s, en, opts) {
       if (moved < 4) { sel.clear(); }
       marquee = null;
     }
+    // A WALL DRAFT SETTLES HERE. Too short to be a wall is not an edit, so the
+    // gesture leaves the fight exactly as it found it.
+    if (mode === "wall") {
+      const draft = wallDraft;
+      wallDraft = null;
+      if (draft && Math.hypot(draft[1][0] - draft[0][0], draft[1][1] - draft[0][1]) >= 0.2) {
+        sel.clear(); selWall = addWall(draft[0], draft[1]);
+      } else {
+        wrote = false;
+      }
+    }
     mode = null; panning = false; dragging = false; painted = null; dragBase = null;
+    wallBase = null; wallMoved = false;
     cursor();
     if (wrote) changed(); else draw();
   };
   cv.addEventListener("pointerup", end);
   cv.addEventListener("pointercancel", end);
+  cv.addEventListener("pointerleave", () => { hover = null; if (tool === "place") draw(); });
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
 
   cv.addEventListener("wheel", (e) => {
@@ -833,9 +1009,9 @@ function mountArenaCanvas(host, s, en, opts) {
     if (e.key === "Escape" && settings.zoom) { settings.zoom = false; refreshNavigation(); e.preventDefault(); return; }
     if (e.code === "Space" && !space) { space = true; cursor(); e.preventDefault(); return; }
     const k = e.key.toLowerCase();
-    if (k === "v" || k === "b" || k === "e" || k === "h") {
+    if (k === "v" || k === "b" || k === "e" || k === "h" || k === "w") {
       if (ro() && k !== "h") return;
-      tool = { v: "select", b: "place", e: "erase", h: "hand" }[k];
+      tool = { v: "select", b: "place", e: "erase", h: "hand", w: "wall" }[k];
       paintRail(); cursor(); return;
     }
     if (ro()) return;
@@ -843,6 +1019,11 @@ function mountArenaCanvas(host, s, en, opts) {
     if (k === "c") { collide = !collide; paintRail(); return; }
     if (k === "escape") { sel.clear(); draw(); return; }
     if (e.key === "Delete" || e.key === "Backspace") {
+      if (selWall !== null) {
+        s.walls.splice(selWall, 1);
+        selWall = null;
+        changed(); e.preventDefault(); return;
+      }
       const gone = [...sel].filter((i) => i > 0).sort((a, b) => b - a);
       if (!gone.length) return;
       gone.forEach((i) => s.formation.splice(i - 1, 1));

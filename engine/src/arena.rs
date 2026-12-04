@@ -20,6 +20,11 @@ use crate::target::Foe;
 use crate::rules::space::Vec2;
 use crate::data::tenno::Tenno;
 
+/// How many walls one floor may hold. A cap, because every wall is walked on
+/// every shot; the page draws the same number so the picture and the request
+/// cannot disagree about what fits.
+pub const MAX_WALLS: usize = 32;
+
 /// One engagement: who shoots, who is shot, from where, for how long.
 #[derive(Debug, Clone)]
 pub struct Arena {
@@ -76,6 +81,14 @@ pub struct Arena {
     /// splash still goes off where the round lands, which is what makes aiming
     /// beside a crowd a real tactic rather than an error.
     pub aim_at: Option<Vec2>,
+    /// THE FLOOR'S WALLS — the geometry between the two of them that is not a
+    /// body. Empty is every fight this engine ran before a wall could be drawn,
+    /// and an empty list changes nothing downstream.
+    ///
+    /// They belong to the FIGHT rather than to either actor for the reason
+    /// `duration_seconds` does: the same two of them can be in a corridor or in
+    /// the open, and what the shot meets is the corridor's fact.
+    pub walls: Vec<crate::rules::space::Wall>,
     /// The target's hitboxes — where a pellet can land and what each spot
     /// multiplies. They belong to the target, and travel with it.
     pub body_parts: Vec<BodyPart>,
@@ -189,6 +202,9 @@ impl Arena {
             // and no golden value depends on a weapon's spread.
             player_at: Vec2::ORIGIN,
             target_at: Vec2::new(0.0, crate::rules::space::CONTACT_RANGE_M),
+            // NO GEOMETRY BETWEEN THEM. A fixture that met a wall would measure
+            // the wall.
+            walls: Vec::new(),
             // ONE BODY. The fixture measures weapon numbers, and a second one
             // would put every golden value at the mercy of a formation nobody
             // asked for.
