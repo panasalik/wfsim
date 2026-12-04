@@ -77,6 +77,16 @@ function scenarioBarCfg() {
     copyState: editableScenario,
     // Owning nothing, the fight is an official ruler: there is no blank to show.
     pinned: true,
+    // THE FIGHT AS A FILE: the whole scenario — level, places, walls, the
+    // formation — so a corridor can be carried to another browser or back
+    // after a reset. The custom targets it names travel with it.
+    extra: `<button type="button" class="ghost-btn small" data-scenario-out title="${
+      escHtml(tr("save this fight as a file"))}">⤓ ${escHtml(tr("export"))}</button>`
+      + `<button type="button" class="ghost-btn small" data-scenario-in title="${
+        escHtml(tr("open a fight from a file"))}">⤒ ${escHtml(tr("import"))}</button>`
+      + `<input type="file" accept="application/json,.json" data-scenario-file hidden>`
+      + `<span class="sim-hint" data-scenario-note></span>`,
+    onExtra: wireScenarioFile,
     rerender: scenariosChanged,
   };
   return cfg;
@@ -85,6 +95,87 @@ function scenarioBarCfg() {
 /// "Give me an editable copy of the fight I am looking at" — the one
 /// implementation, shared by the chip's ⧉ and the note's button.
 const copyActiveScenario = () => copyActivePreset(scenarioBarCfg());
+
+/// THE FIGHT AS A FILE. A scenario lives in this browser's storage, so it dies
+/// with the profile, the origin or the machine; the file is what survives.
+///
+/// THE CUSTOM TARGETS IT NAMES TRAVEL WITH IT. A fight that pointed at a target
+/// the reader made would otherwise arrive pointing at nothing, and the page's
+/// missing-target fallback would quietly import a different fight.
+function scenarioExport() {
+  const state = snapshotScenario();
+  const enemies = customEnemiesIn(state).map((e) => ({
+    id: String(e.id).replace(/^custom:/, ""),
+    name: e.name,
+    state: Object.fromEntries(Object.entries(e).filter(([k]) => k !== "id" && k !== "name")),
+  }));
+  const name = (scenarioNamed(activeScenario) || {}).name || tr("fight");
+  const file = { format: "wfsim-scenario", version: 1, name, state, enemies };
+  const blob = new Blob([JSON.stringify(file, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const slug = String(name).replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "fight";
+  a.download = `wfsim-scenario-${slug}.json`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/// …AND BACK. The import is a NEW scenario rather than an edit of the open one:
+/// the auto-save only writes an editable scenario, and an official ruler must
+/// stay read-only.
+function scenarioImport(file, say) {
+  if (!file || file.size > 4 * 1024 * 1024) return say(tr("that file is too large to be a scenario"));
+  const reader = new FileReader();
+  reader.onload = () => {
+    let raw = null;
+    try { raw = JSON.parse(reader.result); } catch { raw = null; }
+    const state = raw && raw.state && typeof raw.state === "object" ? raw.state : raw;
+    if (!state || typeof state !== "object" || typeof state.enemy !== "string"
+      || !Array.isArray(state.player_at) || !Array.isArray(state.target_at)) {
+      return say(tr("that file is not a scenario"));
+    }
+    // ITS TARGETS FIRST: the fight names them by id, and one that is missing
+    // becomes a published unit — a different fight under the same file name.
+    let added = 0;
+    for (const e of Array.isArray(raw && raw.enemies) ? raw.enemies : []) {
+      if (!e || typeof e.id !== "string" || !e.state || typeof e.state !== "object") continue;
+      const list = loadPresetList(ENEMIES);
+      if (list.some((p) => p.id === e.id)) continue;
+      list.push({ id: e.id, name: e.name || tr("target"), savedAt: Date.now(), state: e.state });
+      storePresetList(ENEMIES, list);
+      added += 1;
+    }
+    const ps = loadPresetList(SCENARIOS);
+    const entry = presetEntry(freeName(ps, (n) => (raw && raw.name ? `${raw.name}${n > 1 ? " (" + n + ")" : ""}` : `${tr("imported fight")} ${n}`)), state);
+    ps.push(entry);
+    storePresetList(SCENARIOS, ps);
+    pickPreset(scenarioBarCfg(), entry.id);
+    say(added ? trF("imported, with {n} targets", { n: added }) : tr("imported"));
+  };
+  reader.onerror = () => say(tr("that file could not be read"));
+  reader.readAsText(file);
+}
+
+/// The bar's two buttons and the hidden picker, wired where the bar is drawn.
+function wireScenarioFile(bar) {
+  const note = bar.querySelector("[data-scenario-note]");
+  const say = (msg) => {
+    if (!note) return;
+    note.textContent = msg;
+    clearTimeout(note._say);
+    note._say = setTimeout(() => { note.textContent = ""; }, 4000);
+  };
+  const out = bar.querySelector("[data-scenario-out]");
+  const inp = bar.querySelector("[data-scenario-file]");
+  const into = bar.querySelector("[data-scenario-in]");
+  if (out) out.onclick = (e) => { e.stopPropagation(); scenarioExport(); };
+  if (into && inp) into.onclick = (e) => { e.stopPropagation(); inp.click(); };
+  if (inp) inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    inp.value = "";
+    if (f) scenarioImport(f, say);
+  };
+}
 
 function renderScenarioBar() {
   renderPresetBarIn($("preset-bar-simulator-scenarios"), scenarioBarCfg());
