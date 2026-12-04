@@ -190,7 +190,7 @@ def unshipped(roots: list) -> list:
 
 
 def toolchain() -> str:
-    m = re.search(r'^rust = "([0-9.]+)"', (ROOT / "mise.toml").read_text(encoding="utf-8"), re.M)
+    m = re.search(r'^channel = "([0-9.]+)"', (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"), re.M)
     return m.group(1) if m else "1"
 
 

@@ -70,7 +70,7 @@ def main():
                   "desktop/Cargo.toml": "desktop", "desktop/build.rs": "producer",
                   "desktop/Cargo.lock": "locked", "desktop/payload.lst": "board/\n",
                   "desktop/examples/updatekit.rs": "signer", "scripts/release_stage.py": "stage",
-                  "scripts/payload_manifest.py": "manifest", "mise.toml": '[tools]\nrust="1.97.1"\n',
+                  "scripts/payload_manifest.py": "manifest", "rust-toolchain.toml": '[toolchain]\nchannel="1.97.1"\n',
                   "site/index.html": "page", "site/pkg/current.wasm": "wasm",
                   "site/board/current.json": "live", "desktop/payload/native/engine.dll": "native"}
         for name, body in bodies.items():

@@ -81,7 +81,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          # keep in sync with mise.toml and ci.yml
+          # keep in sync with rust-toolchain.toml and ci.yml
           toolchain: "1.97.1"
           # Both slices of the universal Mac binary; ignored elsewhere.
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}

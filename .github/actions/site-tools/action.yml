@@ -32,7 +32,7 @@ runs:
         echo "$llvm/bin" >> "$GITHUB_PATH"
     - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
       with:
-        # keep in sync with mise.toml
+        # keep in sync with rust-toolchain.toml
         toolchain: "1.97.1"
         targets: wasm32-unknown-unknown, x86_64-pc-windows-msvc
     # A partial cache hit can clean the prepared release files under target.

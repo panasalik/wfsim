@@ -32,7 +32,7 @@ def execute(*command):
 
 
 def rust_version():
-    return tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["rust"]
+    return tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 
 
 def regular(path):

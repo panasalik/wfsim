@@ -20,14 +20,15 @@ shell activation.
 
 ## 2. Toolchain via mise
 
-The Rust version is pinned in [`mise.toml`](../mise.toml). From the repo root:
+The Rust version is pinned in [`rust-toolchain.toml`](../rust-toolchain.toml), which
+mise reads like any other toolchain file. From the repo root:
 
 ```sh
 mise trust        # first time only: trust this repo's mise.toml
 mise install      # installs the pinned Rust toolchain
 ```
 
-`mise install` reads `mise.toml` and installs the exact Rust version for you.
+`mise install` installs the exact Rust version that file names.
 Do not install Rust separately (no system rustup/homebrew rust) — let mise own
 it so Windows and macOS stay in sync.
 

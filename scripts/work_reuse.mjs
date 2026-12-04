@@ -26,7 +26,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   execFileSync('git', ['fetch', '--filter=blob:none', '--no-tags', 'origin', source], { stdio: 'pipe' });
   execFileSync('git', ['diff', '--exit-code', '--quiet', source, 'HEAD', '--',
     'engine', 'webapi', 'wasm', 'optimizer', 'native', 'data', 'tools/gas-macro',
-    'Cargo.toml', 'Cargo.lock', 'mise.toml', 'scripts/data_packs.py', 'scripts/wasm_engine.mjs',
+    'Cargo.toml', 'Cargo.lock', 'mise.toml', 'rust-toolchain.toml', 'scripts/data_packs.py', 'scripts/wasm_engine.mjs',
     'tests/fixtures/simulation-cost.json', 'tests/gas/rows.json']);
   const prior = execFileSync('git', ['show', `${source}:scripts/work_calibrate.mjs`], { encoding: 'utf8' });
   const current = readFileSync('scripts/work_calibrate.mjs', 'utf8');
