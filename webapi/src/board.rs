@@ -147,11 +147,6 @@ pub fn board_check_json(v: &Value) -> Value {
     }
 }
 
-/// Resolve a riven SPEC against a weapon: the values it shows, its generated
-/// name, its drain, and every reason it could not exist.
-///
-/// The page owns the knobs and this owns the arithmetic — one implementation
-/// of the formula, so a slider cannot drift from what the sim would build.
 /// EVERY TARGET'S POOLS AT THE FIGHT'S LEVEL — what the picker shows.
 ///
 /// A unit's OWN base level (a Corrupted Heavy Gunner at 700 health, 500 armor)
@@ -164,9 +159,10 @@ pub fn board_check_json(v: &Value) -> Value {
 /// answer waiting to drift. The same `target_params` the fight uses builds
 /// these, so what the picker promises is what the sim delivers.
 ///
-/// Takes the fight's `level`, `steel_path`, `empowered`, `squad_size` and — per unit — the same Eximus
-/// default `parse_fight` applies, so the row reads as what you would get by
-/// picking it.
+/// Takes the fight's `level`, `steel_path`, `empowered`, `squad_size`, the
+/// `enemy` it aims at with that unit's `eximus` switch, and the
+/// `custom_enemies` it carries — so a row reads as what picking that unit
+/// would give, and a unit only the request knows gets a row at all.
 pub fn targets_json(v: &Value) -> Value {
     let level = get_u32(v, "level", 9999).clamp(1, 9999);
     let squad_size = get_u32(v, "squad_size", 1).clamp(1, 6);
@@ -221,3 +217,80 @@ pub fn targets_json(v: &Value) -> Value {
         .collect();
     json!({ "level": level, "steel_path": steel_path, "targets": rows })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wfsim_engine::data::enemies::EnemySpec;
+
+    /// A unit the roster gave an Eximus variant, so the override has something
+    /// to move.
+    fn eximus_unit() -> EnemySpec {
+        crate::registry::enemies()
+            .into_iter()
+            .find(|e| e.can_be_eximus)
+            .expect("the roster names at least one Eximus-capable unit")
+    }
+
+    /// A minimal player-made target: one body part, Grineer scaling, an Eximus
+    /// variant allowed.
+    fn custom_spec() -> Value {
+        json!({
+            "id": "custom:test",
+            "name": "Test Target",
+            "scaling_faction": "grineer",
+            "can_be_eximus": true,
+            "stats": { "base_level": 1, "health": 1000 },
+            "body_parts": [{ "name": "body", "multiplier": 1 }],
+        })
+    }
+
+    fn row_of<'a>(out: &'a Value, id: &str) -> &'a Value {
+        out["targets"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+            .unwrap_or_else(|| panic!("no row for {id}"))
+    }
+
+    fn health(row: &Value) -> f64 {
+        row["health"].as_f64().expect("a pool number")
+    }
+
+    #[test]
+    fn the_aimed_units_eximus_switch_moves_only_its_row() {
+        let id = eximus_unit().id;
+        let off = targets_json(&json!({ "level": 500, "enemy": id.clone(), "eximus": false }));
+        let on = targets_json(&json!({ "level": 500, "enemy": id.clone(), "eximus": true }));
+        assert_eq!(row_of(&off, &id)["eximus"], json!(false));
+        assert_eq!(row_of(&on, &id)["eximus"], json!(true));
+        assert!(health(row_of(&on, &id)) > health(row_of(&off, &id)));
+        // …and a row the request did not aim at keeps the unit's own default.
+        let other = off["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] != id.as_str() && r.get("error").is_none())
+            .expect("more than one unit");
+        let other_id = other["id"].as_str().unwrap();
+        assert_eq!(row_of(&on, other_id)["eximus"], other["eximus"]);
+        assert_eq!(health(row_of(&on, other_id)), health(other));
+    }
+
+    #[test]
+    fn a_custom_target_travels_with_the_fight_and_answers_its_eximus_switch() {
+        let body = |eximus: bool| {
+            json!({
+                "level": 500,
+                "enemy": "custom:test",
+                "eximus": eximus,
+                "custom_enemies": [custom_spec()],
+            })
+        };
+        let off = targets_json(&body(false));
+        let on = targets_json(&body(true));
+        assert_eq!(row_of(&off, "custom:test")["eximus"], json!(false));
+        assert_eq!(row_of(&on, "custom:test")["eximus"], json!(true));
+        assert!(health(row_of(&on, "custom:test")) > health(row_of(&off, "custom:test")));
+    }
+}
+
