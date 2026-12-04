@@ -248,13 +248,22 @@ fn img_response(stream: &mut TcpStream, name: &str) -> std::io::Result<()> {
     // suffix to get the cached name back exactly, and let the header carry the
     // format: a browser reads Content-Type, not the extension, so the original
     // bytes render under the derived name and dev needs no derived files.
-    let name = name.strip_suffix(".webp").unwrap_or(name);
+    let requested = name;
+    let name = requested.strip_suffix(".webp").unwrap_or(requested);
     if safe {
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/cache/img"))
             .join(name);
         if let Ok(bytes) = std::fs::read(&path) {
             let ct = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
             return respond_asset(stream, ct, &bytes);
+        }
+        // A CHECKOUT THAT HAS A BUILT SITE ALREADY HOLDS THIS ART: site/img/
+        // is derived from this very cache under the requested .webp name, so a
+        // cold cache costs a look at the page, not a download of every icon.
+        let built = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../site/img"))
+            .join(requested);
+        if let Ok(bytes) = std::fs::read(&built) {
+            return respond_asset(stream, "image/webp", &bytes);
         }
     }
     // Cache miss: wiki-hosted art (evolution icons) redirects to the wiki
